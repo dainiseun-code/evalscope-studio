@@ -1,0 +1,261 @@
+"""Public v1 evaluation and snapshot contracts."""
+
+from __future__ import annotations
+
+from os import PathLike
+from pathlib import Path
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, FiniteFloat, JsonValue, PrivateAttr, model_validator
+from typing_extensions import TypedDict
+
+from .config import Contract, Costs, EvalConfig, NonNegativeCount, Probability, SliceLens
+
+Label = str | int | float | bool
+ModelKind = Literal["prob", "hard"]
+SchemaVersion = Literal["1.0"]
+PathInput = str | PathLike[str]
+
+
+class ColumnMetadata(Contract):
+    name: str
+    dtype: str
+    roles: tuple[Literal["truth", "prediction", "id", "group", "time", "excluded", "feature"], ...]
+
+
+class LabelMapping(Contract):
+    positive: Label
+    negative: Label | None
+
+
+class ModelMetadata(Contract):
+    name: str
+    column: str
+    kind: ModelKind
+
+
+class UpstreamSummary(Contract):
+    schema_version: str | None = None
+    tool_version: str | None = None
+    status: Literal["pass", "warn", "fail", "unavailable"]
+    counts: dict[str, NonNegativeCount] = Field(default_factory=dict)
+    reason: str | None = None
+
+
+class DatasetMetadata(Contract):
+    display_name: str
+    row_count: NonNegativeCount
+    feature_count: NonNegativeCount
+    columns: tuple[ColumnMetadata, ...]
+    y_true: str
+    pos_label: Label
+    label_mapping: LabelMapping
+    model_names: tuple[str, ...]
+    models: tuple[ModelMetadata, ...]
+    id_col: str | None = None
+    group_col: str | None = None
+    time_col: str | None = None
+    provenance_note: str = "Use held-out or out-of-fold predictions for evaluation."
+    upstream: UpstreamSummary | None = None
+    warnings: tuple[str, ...] = ()
+
+
+class Interval(Contract):
+    lower: FiniteFloat
+    upper: FiniteFloat
+    level: Annotated[float, Field(gt=0, lt=1)]
+    method: str
+    valid_draws: NonNegativeCount | None = None
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.lower > self.upper:
+            raise ValueError("interval lower bound cannot exceed its upper bound")
+        return self
+
+
+class MetricEstimate(Contract):
+    metric_id: str
+    value: FiniteFloat | None
+    unit: Literal["count", "fraction", "cost_per_row", "unitless"]
+    direction: Literal["higher", "lower", "neither"]
+    support: NonNegativeCount
+    denominator: NonNegativeCount | None = None
+    interval: Interval | None = None
+    reason: str | None = None
+
+    @model_validator(mode="after")
+    def _explain_unavailable(self) -> Self:
+        if self.value is None and (not self.reason or self.interval is not None):
+            raise ValueError("an unavailable metric must have a reason and no interval")
+        return self
+
+
+class OperatingPoint(Contract):
+    model: str
+    method: Literal["threshold", "hard_label", "capacity"]
+    threshold: Probability | None = None
+    decision_rule: Literal[">=", "identity", "top_k"]
+    costs: Costs = Field(default_factory=Costs)
+    capacity_rows: NonNegativeCount | None = None
+    tie_rule: Literal["base_order"] | None = None
+    provenance: Literal["fixed", "user_selected", "full_data_solved", "discovery_solved"] = "fixed"
+
+    @model_validator(mode="after")
+    def _coherent_policy(self) -> Self:
+        if self.method == "threshold":
+            valid = self.threshold is not None and self.decision_rule == ">="
+        elif self.method == "hard_label":
+            valid = self.threshold is None and self.decision_rule == "identity"
+        else:
+            valid = (
+                self.threshold is None
+                and self.decision_rule == "top_k"
+                and self.capacity_rows is not None
+                and self.tie_rule is not None
+            )
+        if not valid or (
+            self.method != "capacity"
+            and (self.capacity_rows is not None or self.tie_rule is not None)
+        ):
+            raise ValueError("operating point fields must match the decision method")
+        return self
+
+
+class ConfusionCounts(TypedDict):
+    TP: NonNegativeCount
+    FP: NonNegativeCount
+    FN: NonNegativeCount
+    TN: NonNegativeCount
+
+
+class QuadrantCounts(TypedDict):
+    both_right: NonNegativeCount
+    both_wrong: NonNegativeCount
+    only_a_right: NonNegativeCount
+    only_b_right: NonNegativeCount
+
+
+class PairedComparison(Contract):
+    model_a: str
+    model_b: str
+    quadrants: QuadrantCounts | None = None
+    deltas: dict[str, MetricEstimate] = Field(default_factory=dict)
+    reason: str | None = None
+
+
+class PredicateCondition(Contract):
+    column: str
+    operator: Literal["lt", "le", "eq", "ne", "ge", "gt", "is_null", "is_not_null"]
+    value: Label | None = None
+
+    @model_validator(mode="after")
+    def _validate_value(self) -> Self:
+        if (self.operator in ("is_null", "is_not_null")) != (self.value is None):
+            raise ValueError("only null predicates omit a value")
+        return self
+
+
+class PredicateAnd(Contract):
+    operator: Literal["and"] = "and"
+    children: Annotated[tuple[PredicateNode, ...], Field(min_length=2)]
+
+
+class PredicateOr(Contract):
+    operator: Literal["or"] = "or"
+    children: Annotated[tuple[PredicateNode, ...], Field(min_length=2)]
+
+
+PredicateNode = Annotated[
+    PredicateCondition | PredicateAnd | PredicateOr, Field(discriminator="operator")
+]
+
+
+class SliceResult(Contract):
+    model: str
+    lens: SliceLens
+    partition_seed: NonNegativeCount
+    partition_id: str
+    predicate: PredicateNode
+    discovery_support: NonNegativeCount
+    verification_support: NonNegativeCount
+    baseline: MetricEstimate | None = None
+    slice_estimate: MetricEstimate | None = None
+    lift: MetricEstimate | None = None
+    p_value: Probability | None = None
+    q_value: Probability | None = None
+    family_size: NonNegativeCount
+    status: Literal["verified", "exploratory", "unavailable"]
+    reasons: tuple[str, ...] = ()
+
+
+class SamplePrivacy(Contract):
+    population_total: NonNegativeCount
+    sample_cap: NonNegativeCount
+    redacted: bool
+
+
+class EvaluationReport(Contract):
+    schema_version: SchemaVersion = "1.0"
+    metadata: DatasetMetadata
+    config: EvalConfig = Field(default_factory=EvalConfig)
+    operating_points: dict[str, OperatingPoint]
+    leaderboard: dict[str, dict[str, MetricEstimate]]
+    confusions: dict[str, ConfusionCounts]
+    comparisons: tuple[PairedComparison, ...] = ()
+    slices: tuple[SliceResult, ...] = ()
+    sample_rows: tuple[dict[str, JsonValue], ...] = ()
+    privacy: SamplePrivacy
+
+    # Correctness bits provide on-demand ordered comparisons but are never public.
+    _correctness: dict[str, bytes] = PrivateAttr(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _enforce_privacy(self) -> Self:
+        if (self.config.no_samples or self.privacy.redacted) and self.sample_rows:
+            raise ValueError("redacted reports cannot contain sample rows")
+        if len(self.sample_rows) > min(self.privacy.sample_cap, self.config.effective_sample_cap):
+            raise ValueError("sample rows exceed the configured cap")
+        return self
+
+    def __getstate__(self) -> dict[str, object]:
+        state = super().__getstate__()
+        state["__pydantic_private__"] = {"_correctness": {}}
+        return state
+
+    def compare(self, model_a: str, model_b: str) -> PairedComparison:
+        """Return an ordered pair; offline reports only have captured comparisons."""
+        from .evaluation import _compare
+
+        return _compare(self, model_a, model_b)
+
+    def to_markdown(self) -> str:
+        from .evaluation import _to_markdown
+
+        return _to_markdown(self)
+
+    def to_json(self, path: PathInput) -> None:
+        from .vertical import write_atomic
+
+        write_atomic(Path(path), self.model_dump_json(indent=2) + "\n")
+
+    def to_html(self, path: PathInput) -> None:
+        from .vertical import write_html
+
+        write_html(self, Path(path))
+
+
+class SnapshotState(Contract):
+    active_model: str | None = None
+    pair: tuple[str, str] | None = None
+    operating_points: dict[str, OperatingPoint] = Field(default_factory=dict)
+    lens: SliceLens = "overall_error"
+    filter: PredicateNode | None = None
+    active_view: Literal["overview", "comparison"] = "overview"
+
+
+class EvalSnapshot(Contract):
+    schema_version: SchemaVersion = "1.0"
+    report: EvaluationReport
+    state: SnapshotState | None = None
+    permitted_interactions: tuple[Literal["select_model", "select_pair"], ...] = ("select_model",)

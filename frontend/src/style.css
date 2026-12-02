@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light;
+  --ink: oklch(.23 .016 250);
+  --muted: oklch(.45 .018 250);
+  --line: oklch(.85 .012 250);
+  --wash: oklch(.973 .006 250);
+  --action: oklch(.44 .15 250);
+  color: var(--ink);
+  background: oklch(1 0 0);
+  font: 100%/1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { border-bottom: 1px solid var(--line); }
+main,.mast { width: min(100% - 3rem, 74rem); margin: auto; }
+.mast { display: flex; align-items: baseline; flex-wrap: wrap; gap: .8rem; padding: .9rem 0; }
+.mast strong { font-size: 1.2rem; letter-spacing: -.035em; }
+.mast span,.mast b { font-size: .85rem; }
+.mast b { margin-left: auto; color: var(--action); font-weight: 600; }
+main { padding: 3rem 0; overflow-wrap: anywhere; }
+h1,h2,h3,p { margin: 0; }
+h1 { font-size: 2rem; letter-spacing: -.035em; }
+p { color: var(--muted); max-width: 68ch; }
+.context { margin-top: .35rem; }
+.context i { font-style: normal; padding: 0 .4rem; }
+.section-title { border-top: 1px solid var(--line); padding-top: 1.5rem; margin: 2.25rem 0 1.5rem; }
+h2 { font-size: 1.35rem; }
+h3 { font-size: 1.15rem; }
+.models { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr)); gap: 2rem; }
+.matrix { max-width: 40rem; }
+.denominator,.detail,.section-title p { font-size: .875rem; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: .8rem 0; }
+th,td { border: 1px solid var(--line); }
+th { text-align: left; background: var(--wash); font-weight: 550; padding: .65rem; font-size: .85rem; }
+td { padding: 0; }
+button { font: inherit; font-variant-numeric: inherit; background: transparent; color: inherit; border: none; cursor: pointer; width: 100%; padding: .8rem; text-align: left; }
+button span { display: block; font-size: 1.4rem; font-weight: 600; }
+button small { color: var(--muted); }
+button:hover { background: var(--wash); }
+button[aria-pressed=true] { background: oklch(.94 .035 250); color: var(--action); }
+button:focus-visible { outline: 3px solid var(--action); outline-offset: -3px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 36rem) {
+  main,.mast { width: calc(100% - 2rem); }
+  main { padding-top: 2rem; }
+  .mast span { display: none; }
+}
