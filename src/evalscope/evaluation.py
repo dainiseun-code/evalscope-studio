@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from itertools import groupby
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
 
+from .chartdata import Calibration, Curves, SweepPoint, Trends
 from .config import EvalConfig
 from .loader import AlignedDataset, load_dataset
+from .metrics.calibration import calibration
+from .metrics.classification import classify
+from .metrics.thresholds import PreparedScores, decision_mask, default_point, prepare_scores, sweep
+from .metrics.trends import trends
 from .models import (
     ConfusionCounts,
     EvaluationReport,
     Label,
     MetricEstimate,
-    ModelKind,
     OperatingPoint,
     PairedComparison,
     PathInput,
@@ -42,56 +46,46 @@ def _settings(config: EvalConfig | None, model_names: tuple[str, ...]) -> EvalCo
     return settings.model_copy(update={"active_model": active, "default_pair": pair})
 
 
-def _roc_auc(truth: bytes, scores: NDArray[np.float64], positives: int, negatives: int) -> float:
-    """Count concordant positive/negative pairs, giving half credit to ties."""
-    ascending = sorted(zip(scores, truth, strict=True))
-    negatives_below = twice_wins = 0
-    for _, group in groupby(ascending, key=lambda item: item[0]):
-        tied_truth = [label for _, label in group]
-        tied_pos = sum(tied_truth)
-        tied_neg = len(tied_truth) - tied_pos
-        twice_wins += tied_pos * (2 * negatives_below + tied_neg)
-        negatives_below += tied_neg
-    return twice_wins / (2 * positives * negatives)
+@dataclass(frozen=True)
+class AnalysisContext:
+    """Full-population state, kept out of every public representation."""
+
+    dataset: AlignedDataset
+    config: EvalConfig
+    points: dict[str, OperatingPoint]
+    masks: dict[str, NDArray[np.bool_]]
+    prepared: dict[str, PreparedScores]
 
 
-def _metrics(
-    confusion: ConfusionCounts, kind: ModelKind, truth: bytes, scores: NDArray[np.float64]
-) -> dict[str, MetricEstimate]:
-    total = len(truth)
-    estimates = {
-        "accuracy": MetricEstimate(
-            metric_id="accuracy",
-            value=(confusion["TP"] + confusion["TN"]) / total,
-            unit="fraction",
-            direction="higher",
-            support=total,
-            denominator=total,
+def prepare_context(
+    dataset: AlignedDataset,
+    config: EvalConfig | None = None,
+    operating_points: Mapping[str, OperatingPoint] | None = None,
+    *,
+    prepared: dict[str, PreparedScores] | None = None,
+) -> AnalysisContext:
+    metadata = dataset.metadata
+    settings = _settings(config, metadata.model_names)
+    overrides = operating_points or {}
+    if unknown := set(overrides).difference(metadata.model_names):
+        raise ValueError(f"Operating point for unknown model(s): {sorted(unknown)!r}")
+    rankings = {} if prepared is None else dict(prepared)
+    masks = {}
+    points = {}
+    for model in metadata.models:
+        name, scores = model.name, dataset.scores[model.name]
+        if name not in rankings and model.kind == "prob":
+            rankings[name] = prepare_scores(dataset.y, scores, dataset.ordinals)
+        point = overrides.get(name) or default_point(
+            name, model.kind, settings.threshold, settings.costs
         )
-    }
-    reason = (
-        "Probability scores are unavailable for hard-label models."
-        if kind == "hard"
-        else "Probability metrics are not computed by the first vertical slice."
-    )
-    positive = confusion["TP"] + confusion["FN"]
-    negative = total - positive
-    auc = None
-    if kind == "prob":
-        if positive and negative:
-            auc = _roc_auc(truth, scores, positive, negative)
-        else:
-            reason = "ROC AUC requires both truth classes."
-    estimates["roc_auc"] = MetricEstimate(
-        metric_id="roc_auc",
-        value=auc,
-        unit="fraction",
-        direction="higher",
-        support=total,
-        denominator=positive * negative,
-        reason=reason if auc is None else None,
-    )
-    return estimates
+        if point.model != name or ((model.kind == "hard") != (point.method == "hard_label")):
+            raise ValueError(f"Operating point is not applicable to {name!r}")
+        points[name] = point
+        masks[name] = decision_mask(scores, dataset.ordinals, point)
+        if point.method == "capacity" and int(masks[name].sum()) != point.capacity_rows:
+            raise ValueError("Capacity boundary does not describe this evaluation population")
+    return AnalysisContext(dataset, settings, points, masks, rankings)
 
 
 def evaluate(
@@ -108,6 +102,7 @@ def evaluate(
     pos_label: Label | None = None,
     splitlint_report: PathInput | None = None,
     config: EvalConfig | None = None,
+    operating_points: Mapping[str, OperatingPoint] | None = None,
 ) -> EvaluationReport:
     """Evaluate ordered binary predictions without starting a server."""
     return analyze_dataset(
@@ -125,55 +120,87 @@ def evaluate(
             splitlint_report=splitlint_report,
         ),
         config=config,
+        operating_points=operating_points,
     )
 
 
 def analyze_dataset(
-    dataset: AlignedDataset, *, config: EvalConfig | None = None
+    dataset: AlignedDataset,
+    *,
+    config: EvalConfig | None = None,
+    operating_points: Mapping[str, OperatingPoint] | None = None,
 ) -> EvaluationReport:
     """Compute a report from already validated, aligned observations."""
+    return analyze_context(prepare_context(dataset, config, operating_points))
+
+
+def analyze_context(context: AnalysisContext) -> EvaluationReport:
+    dataset, settings = context.dataset, context.config
     metadata = dataset.metadata
-    settings = _settings(config, metadata.model_names)
     y = dataset.y
-    truth = y.tobytes()
     total = len(y)
-    points: dict[str, OperatingPoint] = {}
     confusions: dict[str, ConfusionCounts] = {}
     leaderboard: dict[str, dict[str, MetricEstimate]] = {}
     correctness: dict[str, bytes] = {}
+    curves: dict[str, Curves] = {}
+    sweeps: dict[str, tuple[SweepPoint, ...]] = {}
+    calibrations: dict[str, dict[str, Calibration]] = {}
+    trend_results: dict[str, Trends] = {}
     for model in metadata.models:
         name, kind = model.name, model.kind
         scores = dataset.scores[name]
-        pred = (scores >= settings.threshold) if kind == "prob" else (scores == 1)
-        confusion = ConfusionCounts(
-            TP=int(np.count_nonzero(y & pred)),
-            FP=int(np.count_nonzero(~y & pred)),
-            FN=int(np.count_nonzero(y & ~pred)),
-            TN=int(np.count_nonzero(~y & ~pred)),
+        pred = context.masks[name]
+        prepared = context.prepared.get(name)
+        confusions[name], leaderboard[name], curves[name] = classify(
+            y,
+            scores,
+            pred,
+            kind=kind,
+            costs=context.points[name].costs,
+            prepared=prepared,
+            objective=context.points[name].objective,
         )
-        confusions[name] = confusion
-        points[name] = OperatingPoint(
-            model=name,
-            method="threshold" if kind == "prob" else "hard_label",
-            threshold=settings.threshold if kind == "prob" else None,
-            decision_rule=">=" if kind == "prob" else "identity",
-            costs=settings.costs,
+        sweeps[name] = (
+            sweep(prepared, costs=context.points[name].costs) if prepared is not None else ()
         )
-        leaderboard[name] = _metrics(confusion, kind, truth, scores)
+        calibrations[name] = {
+            "uniform": calibration(
+                y, scores, kind=kind, strategy="uniform", bins=settings.calibration_bins
+            ),
+            "quantile": calibration(
+                y, scores, kind=kind, strategy="quantile", bins=settings.calibration_bins
+            ),
+        }
+        uniform = calibrations[name]["uniform"]
+        leaderboard[name]["ece"] = MetricEstimate(
+            metric_id="ece",
+            value=uniform.ece,
+            unit="fraction",
+            direction="lower",
+            support=total,
+            denominator=total,
+            reason=uniform.reason,
+        )
+        trend_results[name] = trends(y, scores, pred, dataset.times, kind=kind)
         correctness[name] = (y == pred).tobytes()
 
     report = EvaluationReport(
         metadata=metadata,
         config=settings,
-        operating_points=points,
+        operating_points=context.points,
         leaderboard=leaderboard,
         confusions=confusions,
+        curves=curves,
+        sweeps=sweeps,
+        calibration=calibrations,
+        trends=trend_results,
         comparisons=(_build_comparison(correctness, *settings.default_pair),)
         if settings.default_pair is not None
         else (),
         privacy=SamplePrivacy(population_total=total, sample_cap=0, redacted=True),
     )
     report._correctness = correctness
+    report._context = context
     return report
 
 

@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from os import PathLike
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import Field, FiniteFloat, JsonValue, PrivateAttr, model_validator
 from typing_extensions import TypedDict
 
+from .chartdata import Calibration, Curves, SweepPoint, Trends
 from .config import Contract, Costs, EvalConfig, NonNegativeCount, Probability, SliceLens
+
+if TYPE_CHECKING:
+    from .evaluation import AnalysisContext
 
 Label = str | int | float | bool
 ModelKind = Literal["prob", "hard"]
@@ -95,12 +99,17 @@ class MetricEstimate(Contract):
 
 class OperatingPoint(Contract):
     model: str
-    method: Literal["threshold", "hard_label", "capacity"]
+    method: Literal["threshold", "hard_label", "capacity", "all_negative"]
     threshold: Probability | None = None
-    decision_rule: Literal[">=", "identity", "top_k"]
+    decision_rule: Literal[">=", "identity", "top_k", "never"]
     costs: Costs = Field(default_factory=Costs)
     capacity_rows: NonNegativeCount | None = None
     tie_rule: Literal["base_order"] | None = None
+    cutoff: Probability | None = None
+    tie_ordinal: NonNegativeCount | None = None
+    capacity_percent: Annotated[float, Field(ge=0, le=100)] | None = None
+    solver: str | None = None
+    objective: Literal["cost", "payoff"] = "cost"
     provenance: Literal["fixed", "user_selected", "full_data_solved", "discovery_solved"] = "fixed"
 
     @model_validator(mode="after")
@@ -109,17 +118,35 @@ class OperatingPoint(Contract):
             valid = self.threshold is not None and self.decision_rule == ">="
         elif self.method == "hard_label":
             valid = self.threshold is None and self.decision_rule == "identity"
+        elif self.method == "all_negative":
+            valid = self.threshold is None and self.decision_rule == "never"
         else:
             valid = (
                 self.threshold is None
                 and self.decision_rule == "top_k"
                 and self.capacity_rows is not None
                 and self.tie_rule is not None
+                and (
+                    (self.capacity_rows == 0 and self.cutoff is None and self.tie_ordinal is None)
+                    or (
+                        self.capacity_rows > 0
+                        and self.cutoff is not None
+                        and self.tie_ordinal is not None
+                    )
+                )
             )
-        if not valid or (
-            self.method != "capacity"
-            and (self.capacity_rows is not None or self.tie_rule is not None)
+        if self.method != "capacity" and any(
+            field is not None
+            for field in (
+                self.capacity_rows,
+                self.tie_rule,
+                self.cutoff,
+                self.tie_ordinal,
+                self.capacity_percent,
+            )
         ):
+            valid = False
+        if not valid:
             raise ValueError("operating point fields must match the decision method")
         return self
 
@@ -204,6 +231,10 @@ class EvaluationReport(Contract):
     operating_points: dict[str, OperatingPoint]
     leaderboard: dict[str, dict[str, MetricEstimate]]
     confusions: dict[str, ConfusionCounts]
+    curves: dict[str, Curves] = Field(default_factory=dict)
+    sweeps: dict[str, tuple[SweepPoint, ...]] = Field(default_factory=dict)
+    calibration: dict[str, dict[str, Calibration]] = Field(default_factory=dict)
+    trends: dict[str, Trends] = Field(default_factory=dict)
     comparisons: tuple[PairedComparison, ...] = ()
     slices: tuple[SliceResult, ...] = ()
     sample_rows: tuple[dict[str, JsonValue], ...] = ()
@@ -211,6 +242,7 @@ class EvaluationReport(Contract):
 
     # Correctness bits provide on-demand ordered comparisons but are never public.
     _correctness: dict[str, bytes] = PrivateAttr(default_factory=dict)
+    _context: AnalysisContext | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _enforce_privacy(self) -> Self:
@@ -222,7 +254,7 @@ class EvaluationReport(Contract):
 
     def __getstate__(self) -> dict[str, object]:
         state = super().__getstate__()
-        state["__pydantic_private__"] = {"_correctness": {}}
+        state["__pydantic_private__"] = {"_correctness": {}, "_context": None}
         return state
 
     def compare(self, model_a: str, model_b: str) -> PairedComparison:
