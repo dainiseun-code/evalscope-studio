@@ -252,6 +252,49 @@ PredicateNode = Annotated[
 ]
 
 
+class ConfusionFilter(Contract):
+    kind: Literal["confusion"] = "confusion"
+    model: str
+    cell: Literal["TP", "FP", "FN", "TN"]
+
+
+class DisagreementFilter(Contract):
+    kind: Literal["disagreement"] = "disagreement"
+    a: str
+    b: str
+    quadrant: Literal["both_right", "only_b_right", "only_a_right", "both_wrong"]
+
+
+class FeatureFilter(Contract):
+    kind: Literal["feature"] = "feature"
+    predicate: PredicateNode
+
+
+class SliceFilter(Contract):
+    kind: Literal["slice"] = "slice"
+    predicate: PredicateNode
+    population: Literal["verification", "discovery", "all"] = "verification"
+    lens: SliceLens = "overall_error"
+    seed: NonNegativeCount | None = None
+
+
+class SearchFilter(Contract):
+    kind: Literal["search"] = "search"
+    text: Annotated[str, Field(min_length=1, max_length=2048)]
+    columns: Annotated[tuple[str, ...], Field(strict=False)] = ()
+
+
+RowFilter = Annotated[
+    ConfusionFilter | DisagreementFilter | FeatureFilter | SliceFilter | SearchFilter,
+    Field(discriminator="kind"),
+]
+
+
+class RedactedFilter(Contract):
+    kind: Literal["redacted"] = "redacted"
+    label: Literal["Filter redacted"] = "Filter redacted"
+
+
 class SliceResult(Contract):
     model: str
     lens: SliceLens
@@ -309,6 +352,20 @@ class SamplePrivacy(Contract):
     redacted: bool
 
 
+class SnapshotState(Contract):
+    active_model: str | None = None
+    pair: tuple[str, str] | None = None
+    operating_points: dict[str, OperatingPoint] = Field(default_factory=dict)
+    lens: SliceLens = "overall_error"
+    filter: PredicateNode | None = None  # v1 vertical-slice compatibility
+    filters: tuple[RowFilter | RedactedFilter, ...] = ()
+    active_view: Literal["overview", "comparison", "calibration", "slices", "explorer"] = "overview"
+    matched: NonNegativeCount | None = None
+    sort_by: str | None = None
+    descending: bool = False
+    retuned: bool = False
+
+
 class EvaluationReport(Contract):
     schema_version: SchemaVersion = "1.0"
     metadata: DatasetMetadata
@@ -326,6 +383,7 @@ class EvaluationReport(Contract):
     slice_runs: tuple[SliceRun, ...] = ()
     sample_rows: tuple[dict[str, JsonValue], ...] = ()
     privacy: SamplePrivacy
+    captured_state: SnapshotState | None = None
 
     # Correctness bits provide on-demand ordered comparisons but are never public.
     _correctness: dict[str, bytes] = PrivateAttr(default_factory=dict)
@@ -369,15 +427,6 @@ class EvaluationReport(Contract):
         from .vertical import write_html
 
         write_html(self, Path(path))
-
-
-class SnapshotState(Contract):
-    active_model: str | None = None
-    pair: tuple[str, str] | None = None
-    operating_points: dict[str, OperatingPoint] = Field(default_factory=dict)
-    lens: SliceLens = "overall_error"
-    filter: PredicateNode | None = None
-    active_view: Literal["overview", "comparison"] = "overview"
 
 
 class EvalSnapshot(Contract):

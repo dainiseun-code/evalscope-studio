@@ -8,6 +8,7 @@ export interface UpstreamSummary {
   reason?: string | null;
 }
 export interface DatasetMetadata {
+  columns?: { name: string; dtype: string; roles: string[] }[];
   display_name?: string;
   row_count?: number;
   provenance_note?: string;
@@ -32,6 +33,7 @@ export interface Estimate {
   reason?: string | null;
 }
 export interface Point {
+  model?: string;
   method: string;
   threshold?: number | null;
   capacity_rows?: number | null;
@@ -110,6 +112,17 @@ export interface Overview {
   comparisons?: PairedComparison[];
   privacy?: { redacted: boolean; sample_cap?: number };
   config?: {
+    min_verification_groups?: number;
+    inference_rounds?: number;
+    interval_level?: number;
+    fdr?: number;
+    seed?: number;
+    active_model?: string | null;
+    min_slice_support?: number;
+    max_slice_depth?: number;
+    slice_lens?: import("./slices").SliceLens;
+    costs?: import("./liveTypes").Costs;
+    calibration_bins?: number;
     default_pair?: [string, string] | null;
     no_samples?: boolean;
     max_sample_rows?: number;
@@ -135,6 +148,7 @@ export interface Overview {
   >;
 }
 export interface StudioDataSource {
+  readonly live?: import("./liveTypes").LiveActions;
   readonly mode: "Live" | "Snapshot";
   load(): Promise<Overview | null>;
 }

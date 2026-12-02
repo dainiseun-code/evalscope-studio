@@ -12,6 +12,7 @@ import polars as pl
 from pydantic import Field, JsonValue
 
 from .config import Contract
+from .csvio import scan_csv_path
 from .models import PathInput
 
 
@@ -51,7 +52,7 @@ def inspect_dataset(data: pl.DataFrame | PathInput) -> InspectResult:
         name = path.name
         if path.suffix.lower() == ".csv":
             # No lossy inference for ID-like strings; n_rows also bounds file parsing.
-            frame = pl.scan_csv(path, infer_schema=False).head(100).collect()
+            frame = scan_csv_path(path, infer_schema=False).head(100).collect()
         elif path.suffix.lower() == ".parquet":
             frame = pl.read_parquet(path, n_rows=100)
         else:

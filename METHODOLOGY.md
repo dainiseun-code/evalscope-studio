@@ -128,6 +128,27 @@ and an adjusted `q < .05` at the defaults. Otherwise the candidate stays
 visible as exploratory. Neither full-data supervised threshold tuning nor
 repeated human searches after viewing Verification are protected by this FDR.
 
+## Live explorer and local authority
+
+Analysis requests carry a dataset version, ordered model choices and concrete
+operating points. A successful load atomically replaces the version; a failed
+load leaves the current dataset untouched. An in-flight result for a replaced
+version is rejected rather than shown under a new dataset name. Immutable
+score orders are shared across points. The per-version cache limits entries
+and estimated bytes, and concurrent callers can share identical calculations.
+
+Rows are selected on the original aligned population before sorting or
+pagination. The copied code expects that same **full table in base order**;
+replacing it with an exported subset before applying a capacity policy or
+replaying a holdout is not equivalent. Feature comparisons use all matches
+versus all evaluation rows, never the current page. Raw CSV/Parquet export is
+an explicit local action and is separate from sample redaction in a report.
+
+The service binds only to loopback. It checks the Host (including the bound
+port) and same-origin browser context, and requires an unguessable per-launch
+header token for inspect, load and exports. It is a local application, not a
+multiuser service or a network-facing upload endpoint.
+
 ## What travels in a snapshot
 
 The live and offline clients render the same population counts. The offline

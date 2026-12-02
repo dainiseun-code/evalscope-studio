@@ -166,11 +166,23 @@ const metrics = [
   "roc_auc",
   "average_precision",
 ] as const satisfies readonly (keyof TrendPeriod)[];
-export function CalibrationTrends({ report }: { report: Overview }) {
+export function CalibrationTrends({
+  report,
+  controlled,
+  biases,
+}: {
+  report: Overview;
+  controlled?: { model: string; strategy: "uniform" | "quantile" };
+  biases?: import("./api/liveTypes").Routes["calibration"]["biases"];
+}) {
   const names = modelNames(report);
   const [selection, setSelection] = useState(names[0] ?? "");
-  const [strategy, setStrategy] = useState<"uniform" | "quantile">("uniform");
-  const model = names.includes(selection) ? selection : names[0];
+  const [localStrategy, setStrategy] = useState<"uniform" | "quantile">(
+    "uniform",
+  );
+  const strategy = controlled?.strategy ?? localStrategy;
+  const model =
+    controlled?.model ?? (names.includes(selection) ? selection : names[0]);
   const data = report.calibration?.[model]?.[strategy],
     trend = report.trends?.[model],
     periods = trend?.periods ?? [];
@@ -178,31 +190,33 @@ export function CalibrationTrends({ report }: { report: Overview }) {
     <div className="view-stack">
       <section>
         <h2>Calibration &amp; trends</h2>
-        <div className="flex flex-wrap items-end gap-4">
-          <label>
-            Model
-            <select
-              aria-label="Model"
-              value={model ?? ""}
-              onChange={(e) => setSelection(e.target.value)}
-            >
-              {names.map((n) => (
-                <option key={n}>{n}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Bin strategy
-            <select
-              aria-label="Bin strategy"
-              value={strategy}
-              onChange={(e) => setStrategy(e.target.value as typeof strategy)}
-            >
-              <option value="uniform">Uniform width</option>
-              <option value="quantile">Quantiles</option>
-            </select>
-          </label>
-        </div>
+        {!controlled && (
+          <div className="flex flex-wrap items-end gap-4">
+            <label>
+              Model
+              <select
+                aria-label="Model"
+                value={model ?? ""}
+                onChange={(e) => setSelection(e.target.value)}
+              >
+                {names.map((n) => (
+                  <option key={n}>{n}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Bin strategy
+              <select
+                aria-label="Bin strategy"
+                value={strategy}
+                onChange={(e) => setStrategy(e.target.value as typeof strategy)}
+              >
+                <option value="uniform">Uniform width</option>
+                <option value="quantile">Quantiles</option>
+              </select>
+            </label>
+          </div>
+        )}
         <p>
           Population aggregates · Captured:{" "}
           {pointLabel(report.operating_points?.[model])}
@@ -212,7 +226,7 @@ export function CalibrationTrends({ report }: { report: Overview }) {
           threshold={report.operating_points?.[model]?.threshold}
         />
       </section>
-      <CalibrationBiasRanking report={report} model={model} />
+      <CalibrationBiasRanking report={report} model={model} biases={biases} />
       <section>
         <h2>Time trends</h2>
         {!periods.length ? (

@@ -230,20 +230,26 @@ export function ComparisonView({
   onCohortChange,
   initialPair,
   onSliceInspect,
+  controlledPair,
+  controlledCell,
 }: {
   report: Overview;
   onCohortChange?: (selection: ComparisonCohort | null) => void;
   initialPair?: [string, string];
   onSliceInspect?: InspectCallback;
+  controlledPair?: [string, string];
+  controlledCell?: VerdictCell | null;
 }) {
   const models = modelNames(report);
   const saved = initialPair ?? report.config?.default_pair;
-  const [[a, b], setPair] = useState<[string, string]>(
+  const [localPair, setPair] = useState<[string, string]>(
     saved && saved[0] !== saved[1] && saved.every((n) => models.includes(n))
       ? saved
       : [models[0], models[1]],
   );
-  const [cell, setCell] = useState<VerdictCell | null>(null);
+  const [a, b] = controlledPair ?? localPair;
+  const [localCell, setCell] = useState<VerdictCell | null>(null);
+  const cell = controlledCell === undefined ? localCell : controlledCell;
   const redacted = Boolean(
     report.privacy?.redacted ||
     report.privacy?.sample_cap === 0 ||
@@ -280,43 +286,45 @@ export function ComparisonView({
               Paired differences are model B minus model A, evaluated on the
               same population.
             </p>
-            <div className="pair-controls">
-              <label>
-                Model A
-                <select
-                  aria-label="Model A"
-                  value={a}
-                  onChange={(e) =>
-                    change(e.target.value, e.target.value === b ? a : b)
-                  }
+            {!controlledPair && (
+              <div className="pair-controls">
+                <label>
+                  Model A
+                  <select
+                    aria-label="Model A"
+                    value={a}
+                    onChange={(e) =>
+                      change(e.target.value, e.target.value === b ? a : b)
+                    }
+                  >
+                    {models.map((m) => (
+                      <option key={m}>{m}</option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="swap"
+                  onClick={() => change(b, a)}
                 >
-                  {models.map((m) => (
-                    <option key={m}>{m}</option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                className="swap"
-                onClick={() => change(b, a)}
-              >
-                <ArrowLeftRight size={16} aria-hidden="true" /> Swap A and B
-              </button>
-              <label>
-                Model B
-                <select
-                  aria-label="Model B"
-                  value={b}
-                  onChange={(e) =>
-                    change(e.target.value === a ? b : a, e.target.value)
-                  }
-                >
-                  {models.map((m) => (
-                    <option key={m}>{m}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
+                  <ArrowLeftRight size={16} aria-hidden="true" /> Swap A and B
+                </button>
+                <label>
+                  Model B
+                  <select
+                    aria-label="Model B"
+                    value={b}
+                    onChange={(e) =>
+                      change(e.target.value === a ? b : a, e.target.value)
+                    }
+                  >
+                    {models.map((m) => (
+                      <option key={m}>{m}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
             <p>
               A: {pointLabel(report.operating_points?.[a])} · B:{" "}
               {pointLabel(report.operating_points?.[b])}

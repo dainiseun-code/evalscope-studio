@@ -7,6 +7,7 @@ import {
   type Confusion,
   type Overview,
   type Point,
+  type Quadrant,
   type SweepPoint,
 } from "./api/contracts";
 
@@ -44,11 +45,17 @@ export function ModelPoint({
   counts,
   point,
   grid = [],
+  onCell,
+  selected,
+  live,
 }: {
   model: string;
   counts: Confusion;
   point?: Point;
   grid?: SweepPoint[];
+  onCell?: (cell: Quadrant | null) => void;
+  selected?: Quadrant | null;
+  live?: boolean;
 }) {
   const [index, setIndex] = useState<number | null>(null);
   const preview = index == null ? undefined : grid[index];
@@ -75,7 +82,7 @@ export function ModelPoint({
     <div className="model-point">
       <h3>{model}</h3>
       <p className="point-policy">Captured: {pointLabel(point)}</p>
-      {grid.length > 0 ? (
+      {live ? null : grid.length > 0 ? (
         <div className="point-control">
           <label>
             Population grid preview
@@ -129,6 +136,8 @@ export function ModelPoint({
         model={model}
         counts={preview ?? counts}
         showModel={false}
+        selected={selected}
+        onSelect={onCell}
       />
       {grid.length > 0 && (
         <PopulationChart
@@ -142,7 +151,17 @@ export function ModelPoint({
     </div>
   );
 }
-export function OverviewView({ report }: { report: Overview }) {
+export function OverviewView({
+  report,
+  onCell,
+  selected,
+  live,
+}: {
+  report: Overview;
+  onCell?: (model: string, cell: Quadrant | null) => void;
+  selected?: Record<string, Quadrant>;
+  live?: boolean;
+}) {
   const names = modelNames(report),
     curves = names.flatMap((name) =>
       report.curves?.[name] ? [[name, report.curves[name]] as const] : [],
@@ -159,6 +178,9 @@ export function OverviewView({ report }: { report: Overview }) {
               <ModelPoint
                 key={model}
                 model={model}
+                live={live}
+                selected={selected ? (selected[model] ?? null) : undefined}
+                onCell={(c) => onCell?.(model, c)}
                 counts={report.confusions?.[model] ?? {}}
                 grid={report.sweeps?.[model]}
                 point={report.operating_points?.[model]}

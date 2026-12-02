@@ -152,7 +152,11 @@ def analyze_dataset(
 
 
 def analyze_context(
-    context: AnalysisContext, *, inference: bool = True, include_slices: bool = True
+    context: AnalysisContext,
+    *,
+    inference: bool = True,
+    include_slices: bool = True,
+    retuned: bool = False,
 ) -> EvaluationReport:
     """Build a report; bootstrap inference is conditional on the existing operating points."""
     from .metrics.bootstrap import bootstrap_metrics, summarize
@@ -249,10 +253,12 @@ def analyze_context(
         from .metrics.slices import run_slices
 
         assignment = partition(y, dataset.groups, settings.seed)
-        main_run = run_slices(context, assignment=assignment)
+        main_run = run_slices(context, assignment=assignment, retuned=retuned)
         slice_runs = (main_run,)
         if settings.default_pair is not None and settings.slice_lens != "model_b_regression":
-            regression = run_slices(context, lens="model_b_regression", assignment=assignment)
+            regression = run_slices(
+                context, lens="model_b_regression", assignment=assignment, retuned=retuned
+            )
             slice_runs += (regression,)
 
     report = EvaluationReport(
@@ -308,15 +314,17 @@ def _to_markdown(report: EvaluationReport) -> str:
         "",
         f"Rows: {report.metadata.row_count}",
         "",
-        "| Model | TP | FP | FN | TN |",
-        "| --- | ---: | ---: | ---: | ---: |",
+        "| Model | Accuracy | TP | FP | FN | TN |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for name in report.metadata.model_names:
         escaped = name.replace("\\", "\\\\").replace("|", r"\|").replace("<", "&lt;")
         escaped = " ".join(escaped.splitlines())
         counts = report.confusions[name]
+        accuracy = report.leaderboard[name]["accuracy"].value
         lines.append(
-            f"| {escaped} | {counts['TP']} | {counts['FP']} | {counts['FN']} | {counts['TN']} |"
+            f"| {escaped} | {accuracy:.4g} | {counts['TP']} | {counts['FP']} "
+            f"| {counts['FN']} | {counts['TN']} |"
         )
     return "\n".join([*lines, "", report.metadata.provenance_note, ""])
 
@@ -326,9 +334,10 @@ def launch(
     *,
     port: int | None = None,
     no_open: bool = False,
+    config: EvalConfig | None = None,
     **kwargs: object,
 ) -> StudioHandle:
     """Start the local studio; evaluation options are passed through unchanged."""
-    from .vertical import launch as launch_vertical
+    from .server.app import launch as launch_local
 
-    return launch_vertical(data, port=port, no_open=no_open, **kwargs)
+    return launch_local(data, port=port, no_open=no_open, config=config, **kwargs)

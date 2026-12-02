@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Overview, StudioDataSource } from "./api/contracts";
 import { OverviewView } from "./OverviewView";
 import { modelNames } from "./api/contracts";
@@ -8,7 +8,27 @@ import { WeakSliceDiscovery } from "./SliceCards";
 import { ProvenanceContext } from "./ProvenanceContext";
 import "./style.css";
 
-export function Studio({ source }: { source: StudioDataSource }) {
+export function Studio({
+  source,
+  renderSetup,
+  renderLive,
+}: {
+  source: StudioDataSource;
+  renderSetup?: (reload: () => void) => ReactNode;
+  renderLive?: (
+    report: Overview,
+    reload: () => void,
+    openSetup: () => void,
+  ) => ReactNode;
+}) {
+  const [replacing, setReplacing] = useState(false);
+  const [epoch, setEpoch] = useState(0);
+  const reload = () => {
+    setReplacing(false);
+    setData(undefined);
+    setError("");
+    setEpoch((v) => v + 1);
+  };
   const [data, setData] = useState<Overview | null>();
   const [error, setError] = useState("");
   const [view, setView] = useState<
@@ -23,11 +43,18 @@ export function Studio({ source }: { source: StudioDataSource }) {
     return () => {
       active = false;
     };
-  }, [source]);
+  }, [source, epoch]);
   const models = data ? modelNames(data) : [];
+  if (!error && renderSetup && data === null)
+    return (
+      <>
+        <ProvenanceContext />
+        {renderSetup(reload)}
+      </>
+    );
   return (
     <>
-      <header>
+      <header hidden={replacing}>
         <div className="mast">
           <strong>EvalScope</strong>
           <span>Model evaluation</span>
@@ -35,11 +62,25 @@ export function Studio({ source }: { source: StudioDataSource }) {
         </div>
         <ProvenanceContext metadata={data?.metadata} />
       </header>
-      <main>
+      {replacing && renderSetup && (
+        <>
+          <ProvenanceContext metadata={data?.metadata} />
+          <div className="mast controls">
+            <button onClick={() => setReplacing(false)}>
+              Return to current evaluation
+            </button>
+          </div>
+          {renderSetup(reload)}
+        </>
+      )}
+      <main hidden={replacing}>
         {error ? (
           <>
             <h1>Report unavailable</h1>
             <p role="alert">{error}</p>
+            {source.live && (
+              <button onClick={reload}>Reload dataset state</button>
+            )}
           </>
         ) : data === undefined ? (
           <p role="status">Reading evaluation…</p>
@@ -56,6 +97,8 @@ export function Studio({ source }: { source: StudioDataSource }) {
                 : "No evaluation is embedded in this file. Open a snapshot exported from an evaluated dataset."}
             </p>
           </>
+        ) : renderLive ? (
+          renderLive(data, reload, () => setReplacing(true))
         ) : (
           <>
             <h1>{data.metadata?.display_name || "Evaluation overview"}</h1>

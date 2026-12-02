@@ -15,12 +15,17 @@ export function ConfusionMatrix({
   model,
   counts,
   showModel = true,
+  selected,
+  onSelect,
 }: {
   model: string;
   counts: Confusion;
   showModel?: boolean;
+  selected?: Quadrant | null;
+  onSelect?: (cell: Quadrant | null) => void;
 }) {
-  const [selection, setSelection] = useState<Quadrant | null>(null);
+  const [local, setSelection] = useState<Quadrant | null>(null);
+  const selection = selected === undefined ? local : selected;
   const all = [counts.TP, counts.FN, counts.FP, counts.TN];
   const total = all.every((n) => typeof n === "number")
     ? all.reduce<number>((a, b) => a + b!, 0)
@@ -54,7 +59,11 @@ export function ConfusionMatrix({
                   <button
                     aria-label={`${model}: ${labels[k]}, ${counts[k] ?? "unavailable"} rows`}
                     aria-pressed={selection === k}
-                    onClick={() => setSelection(selection === k ? null : k)}
+                    onClick={() => {
+                      const next = selection === k ? null : k;
+                      setSelection(next);
+                      onSelect?.(next);
+                    }}
                   >
                     <span>{counts[k]?.toLocaleString() ?? "—"}</span>
                     <small>{k}</small>

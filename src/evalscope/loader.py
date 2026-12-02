@@ -15,6 +15,7 @@ import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
+from .csvio import scan_csv_path
 from .inspection import inspect_dataset as inspect_dataset
 from .models import ColumnMetadata, DatasetMetadata, Label, LabelMapping, ModelKind, ModelMetadata
 from .upstream import read_badge
@@ -78,13 +79,8 @@ def _read_frame(data: DataInput, id_col: str | None, group_col: str | None = Non
         if path.suffix.lower() == ".parquet":
             return pl.read_parquet(path)
         if path.suffix.lower() == ".csv":
-            return pl.read_csv(
-                path,
-                schema_overrides={
-                    column: pl.String for column in (id_col, group_col) if column is not None
-                },
-                infer_schema_length=None,
-            )
+            keys = (column for column in (id_col, group_col) if column is not None)
+            return scan_csv_path(path, string_columns=keys).collect()
         raise ValueError("data path must end with .csv or .parquet")
     try:
         import pandas as pd
@@ -363,6 +359,7 @@ def load_dataset(
     exclude_cols: Sequence[str] = (),
     pos_label: Label | None = None,
     splitlint_report: PathInput | None = None,
+    display_name: str | None = None,
 ) -> AlignedDataset:
     """Load one table or losslessly key-align separately supplied prediction tables."""
     if data is not None:
@@ -377,6 +374,13 @@ def load_dataset(
         source = base
     else:
         raise ValueError("provide exactly one input mode: data and models, or base and model_files")
+
+    if display_name is None:
+        display_name = (
+            Path(source).name if isinstance(source, (str, os.PathLike)) else "Evaluation dataset"
+        )
+    elif not display_name.strip():
+        raise ValueError("display_name must not be blank")
 
     single = {} if models is None else dict(models.items())
     separate = {} if model_files is None else dict(model_files.items())
@@ -430,7 +434,7 @@ def load_dataset(
         model_metadata.append(ModelMetadata(name=name, column=column, kind=kind))
 
     metadata = DatasetMetadata(
-        display_name="Evaluation dataset",
+        display_name=display_name,
         row_count=frame.height,
         feature_count=len(features),
         columns=columns,

@@ -204,6 +204,7 @@ export function SliceCards({
     other = run.results.filter((r) => r.status !== "verified");
   const inspect = (r: SliceResult, scope: SliceInspection["scope"]) => {
     const s = {
+      seed: run.seed,
       partition_id: run.partition_id,
       model: run.model,
       lens: run.lens,
@@ -446,21 +447,33 @@ export function WeakSliceDiscovery({
 export function CalibrationBiasRanking({
   report,
   model,
+  biases,
 }: {
   report: Overview;
   model: string;
+  biases?: (SliceResult & { model: string; lens: SliceRun["lens"] })[];
 }) {
-  const ranked = (report.slice_runs ?? [])
+  const saved = (report.slice_runs ?? [])
     .filter((run) => run.model === model)
     .flatMap((run) =>
       run.results
         .filter((r) => r.status === "verified" && r.calibration_bias != null)
         .map((r) => ({ run, r })),
-    )
-    .sort(
-      (a, b) =>
-        Math.abs(b.r.calibration_bias!) - Math.abs(a.r.calibration_bias!),
     );
+  const ranked = (
+    biases
+      ? biases
+          .filter(
+            (r) =>
+              r.model === model &&
+              r.status === "verified" &&
+              r.calibration_bias != null,
+          )
+          .map((r) => ({ run: { lens: r.lens, pair: null }, r }))
+      : saved
+  ).sort(
+    (a, b) => Math.abs(b.r.calibration_bias!) - Math.abs(a.r.calibration_bias!),
+  );
   return (
     <section>
       <h2>Verification calibration bias</h2>

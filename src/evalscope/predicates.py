@@ -7,6 +7,7 @@ boundary, null semantics and boolean structure for all three targets.
 from __future__ import annotations
 
 import operator
+import re
 from dataclasses import dataclass
 from functools import reduce
 from typing import Literal
@@ -23,6 +24,15 @@ class PredicatePlan:
     pandas: str
 
 
+def literal_column_name(name: str) -> str:
+    """Polars treats `*` and anchored names as selectors, not column literals."""
+    return (
+        "^" + re.escape(name) + "$"
+        if name == "*" or (name.startswith("^") and name.endswith("$"))
+        else name
+    )
+
+
 def compile_predicate(node: PredicateNode) -> PredicatePlan:
     if not isinstance(node, PredicateCondition):
         parts = [compile_predicate(child) for child in node.children]
@@ -32,7 +42,8 @@ def compile_predicate(node: PredicateNode) -> PredicatePlan:
             "(" + symbol.join(part.polars for part in parts) + ")",
             "(" + symbol.join(part.pandas for part in parts) + ")",
         )
-    c, pp, pd = pl.col(node.column), f"pl.col({node.column!r})", f"df[{node.column!r}]"
+    pl_name = literal_column_name(node.column)
+    c, pp, pd = pl.col(pl_name), f"pl.col({pl_name!r})", f"df[{node.column!r}]"
     which, value, values = node.operator, node.value, list(node.values)
     missing = f"{pd}.isna()"
     if node.numeric or which in ("f32_le", "f32_gt"):

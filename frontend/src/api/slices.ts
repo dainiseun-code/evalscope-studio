@@ -65,6 +65,7 @@ export interface SliceRun {
   settings?: Record<string, unknown>;
 }
 export interface SliceInspection {
+  seed: number;
   partition_id: string;
   model: string;
   lens: SliceLens;

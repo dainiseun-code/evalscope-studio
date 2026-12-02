@@ -295,7 +295,7 @@ def discover(
         return [], ("No eligible Discovery observations.",)
     if not features:
         return [], ("No effective feature columns.",)
-    data = frame.select(features).filter(mask)
+    data = frame.select(pl.selectors.by_name(*features)).filter(mask)
     if not np.isfinite(loss).all():
         raise ValueError("eligible Discovery badness must be finite")
     baseline = float(loss.mean())
