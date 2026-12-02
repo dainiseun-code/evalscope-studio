@@ -55,6 +55,8 @@ class DatasetMetadata(Contract):
     id_col: str | None = None
     group_col: str | None = None
     time_col: str | None = None
+    effective_features: tuple[str, ...] = ()
+    invalid_times: NonNegativeCount = 0
     provenance_note: str = "Use held-out or out-of-fold predictions for evaluation."
     upstream: UpstreamSummary | None = None
     warnings: tuple[str, ...] = ()

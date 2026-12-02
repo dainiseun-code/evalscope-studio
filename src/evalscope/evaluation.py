@@ -2,26 +2,21 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
 from itertools import groupby
-from math import isfinite
-from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
-import polars as pl
+import numpy as np
+from numpy.typing import NDArray
 
 from .config import EvalConfig
+from .loader import AlignedDataset, load_dataset
 from .models import (
-    ColumnMetadata,
     ConfusionCounts,
-    DatasetMetadata,
     EvaluationReport,
     Label,
-    LabelMapping,
     MetricEstimate,
     ModelKind,
-    ModelMetadata,
     OperatingPoint,
     PairedComparison,
     PathInput,
@@ -30,145 +25,8 @@ from .models import (
 )
 
 if TYPE_CHECKING:
-    import pandas as pd
-
+    from .loader import DataInput, ModelFile
     from .server.local import StudioHandle
-
-    DataInput = pl.DataFrame | pd.DataFrame | PathInput
-
-_ColumnRole = Literal["truth", "prediction", "id", "group", "time", "excluded", "feature"]
-
-
-def _read_frame(data: DataInput, id_col: str | None) -> pl.DataFrame:
-    if isinstance(data, pl.DataFrame):
-        return data
-    if isinstance(data, (str, os.PathLike)):
-        path = Path(data)
-        if path.suffix.lower() == ".parquet":
-            return pl.read_parquet(path)
-        if path.suffix.lower() == ".csv":
-            return pl.read_csv(path, schema_overrides={id_col: pl.String} if id_col else None)
-        raise ValueError("data path must end with .csv or .parquet")
-
-    try:
-        import pandas as pd
-    except ImportError as error:
-        raise TypeError("install the pandas extra to evaluate a pandas DataFrame") from error
-    if not isinstance(data, pd.DataFrame):
-        raise TypeError("data must be a Polars or pandas DataFrame or CSV/Parquet path")
-    return pl.from_pandas(data)
-
-
-def _is_label(value: object) -> bool:
-    return isinstance(value, (str, int, float, bool)) and (
-        not isinstance(value, float) or isfinite(value)
-    )
-
-
-def _encode_truth(values: list[Label], requested: Label | None) -> tuple[LabelMapping, bytes]:
-    if not values or not all(_is_label(value) for value in values):
-        raise ValueError("truth must contain at least one row and finite non-null labels")
-    classes = list(dict.fromkeys(values))
-    if len(classes) > 2:
-        raise ValueError("truth must be binary")
-
-    standard = all(not isinstance(label, str) and label in (0, 1) for label in classes)
-    if requested is not None:
-        if not _is_label(requested):
-            raise ValueError("pos_label must be a finite scalar")
-        matches = [
-            label for label in classes if label == requested and type(label) is type(requested)
-        ]
-        if not matches:
-            raise ValueError("pos_label must match an observed truth label and its type")
-        positive = matches[0]
-        negative = next((label for label in classes if label != positive), None)
-        if standard and negative is None:
-            negative = type(positive)(1 - int(positive))
-    elif standard:
-        positive = type(classes[0])(1)
-        negative = type(classes[0])(0)
-    else:
-        raise ValueError("pos_label is required for binary truth outside 0/1 and bool")
-    return LabelMapping(positive=positive, negative=negative), bytes(
-        label == positive for label in values
-    )
-
-
-def _model_spec(spec: str) -> tuple[str, ModelKind | None]:
-    column, _, suffix = spec.rpartition(":")
-    if suffix == "hard" and column:
-        return column, "hard"
-    if suffix == "prob" and column:
-        return column, "prob"
-    return spec, None
-
-
-def _prediction_bits(
-    values: list[object],
-    *,
-    model: str,
-    column: str,
-    override: ModelKind | None,
-    threshold: float,
-) -> tuple[ModelKind, bytes, list[float]]:
-    scores: list[float] = []
-    invalid = 0
-    for value in values:
-        if (
-            isinstance(value, (int, float))
-            and 0.0 <= value <= 1.0
-            and (override != "hard" or value in (0, 1))
-        ):
-            scores.append(float(value))
-        else:
-            invalid += 1
-    if invalid:
-        expected = "binary decisions" if override == "hard" else "finite scores in [0, 1]"
-        raise ValueError(f"model {model!r}, column {column!r}: {invalid} rows are not {expected}")
-
-    kind: ModelKind = override or ("hard" if all(v in (0, 1) for v in scores) else "prob")
-    if kind == "hard":
-        return kind, bytes(int(value) for value in scores), scores
-    return kind, bytes(score >= threshold for score in scores), scores
-
-
-def _columns(
-    frame: pl.DataFrame,
-    *,
-    y_true: str,
-    predictions: set[str],
-    id_col: str | None,
-    group_col: str | None,
-    time_col: str | None,
-    exclude_cols: Sequence[str],
-) -> tuple[ColumnMetadata, ...]:
-    role_pairs: tuple[tuple[str | None, _ColumnRole], ...] = (
-        (y_true, "truth"),
-        (id_col, "id"),
-        (group_col, "group"),
-        (time_col, "time"),
-    )
-    roles: dict[str, _ColumnRole] = {}
-    for column, role in role_pairs:
-        if column is None:
-            continue
-        if column in roles or column in predictions:
-            raise ValueError(f"column {column!r} cannot serve both {role} and another role")
-        roles[column] = role
-    for column in predictions:
-        roles[column] = "prediction"
-    for column in exclude_cols:
-        roles.setdefault(column, "excluded")
-
-    schema = frame.schema
-    unknown = roles.keys() - schema.keys()
-    if unknown:
-        raise ValueError(f"columns are not present in data: {', '.join(sorted(unknown))}")
-    return tuple(
-        ColumnMetadata(name=name, dtype=str(dtype), roles=(roles.get(name, "feature"),))
-        for name, dtype in schema.items()
-    )
 
 
 def _settings(config: EvalConfig | None, model_names: tuple[str, ...]) -> EvalConfig:
@@ -184,7 +42,7 @@ def _settings(config: EvalConfig | None, model_names: tuple[str, ...]) -> EvalCo
     return settings.model_copy(update={"active_model": active, "default_pair": pair})
 
 
-def _roc_auc(truth: bytes, scores: list[float], positives: int, negatives: int) -> float:
+def _roc_auc(truth: bytes, scores: NDArray[np.float64], positives: int, negatives: int) -> float:
     """Count concordant positive/negative pairs, giving half credit to ties."""
     ascending = sorted(zip(scores, truth, strict=True))
     negatives_below = twice_wins = 0
@@ -198,7 +56,7 @@ def _roc_auc(truth: bytes, scores: list[float], positives: int, negatives: int) 
 
 
 def _metrics(
-    confusion: ConfusionCounts, kind: ModelKind, truth: bytes, scores: list[float]
+    confusion: ConfusionCounts, kind: ModelKind, truth: bytes, scores: NDArray[np.float64]
 ) -> dict[str, MetricEstimate]:
     total = len(truth)
     estimates = {
@@ -237,62 +95,63 @@ def _metrics(
 
 
 def evaluate(
-    data: DataInput,
+    data: DataInput | None = None,
     *,
     y_true: str,
-    models: Mapping[str, str],
+    models: Mapping[str, str] | None = None,
+    base: DataInput | None = None,
+    model_files: Mapping[str, ModelFile] | None = None,
     id_col: str | None = None,
     group_col: str | None = None,
     time_col: str | None = None,
     exclude_cols: Sequence[str] = (),
     pos_label: Label | None = None,
+    splitlint_report: PathInput | None = None,
     config: EvalConfig | None = None,
 ) -> EvaluationReport:
     """Evaluate ordered binary predictions without starting a server."""
-    if not models or any(not model.strip() for model in models):
-        raise ValueError("declare at least one model, with nonblank names")
-    names = tuple(models)
-    settings = _settings(config, names)
-    specs = {name: _model_spec(spec) for name, spec in models.items()}
-    frame = _read_frame(data, id_col)
-    columns = _columns(
-        frame,
-        y_true=y_true,
-        predictions={column for column, _ in specs.values()},
-        id_col=id_col,
-        group_col=group_col,
-        time_col=time_col,
-        exclude_cols=exclude_cols,
+    return analyze_dataset(
+        load_dataset(
+            data,
+            y_true=y_true,
+            models=models,
+            base=base,
+            model_files=model_files,
+            id_col=id_col,
+            group_col=group_col,
+            time_col=time_col,
+            exclude_cols=exclude_cols,
+            pos_label=pos_label,
+            splitlint_report=splitlint_report,
+        ),
+        config=config,
     )
-    label_mapping, truth = _encode_truth(frame[y_true].to_list(), pos_label)
-    if id_col is not None:
-        ids = frame[id_col]
-        if ids.null_count() or ids.n_unique() != len(ids):
-            raise ValueError("id_col must contain non-null, unique IDs")
-    if group_col is not None and frame[group_col].null_count():
-        raise ValueError("group_col must contain non-null group IDs")
 
-    total = len(truth)
-    model_metadata: list[ModelMetadata] = []
+
+def analyze_dataset(
+    dataset: AlignedDataset, *, config: EvalConfig | None = None
+) -> EvaluationReport:
+    """Compute a report from already validated, aligned observations."""
+    metadata = dataset.metadata
+    settings = _settings(config, metadata.model_names)
+    y = dataset.y
+    truth = y.tobytes()
+    total = len(y)
     points: dict[str, OperatingPoint] = {}
     confusions: dict[str, ConfusionCounts] = {}
     leaderboard: dict[str, dict[str, MetricEstimate]] = {}
     correctness: dict[str, bytes] = {}
-    for name, (column, override) in specs.items():
-        kind, pred, scores = _prediction_bits(
-            frame[column].to_list(),
-            model=name,
-            column=column,
-            override=override,
-            threshold=settings.threshold,
+    for model in metadata.models:
+        name, kind = model.name, model.kind
+        scores = dataset.scores[name]
+        pred = (scores >= settings.threshold) if kind == "prob" else (scores == 1)
+        confusion = ConfusionCounts(
+            TP=int(np.count_nonzero(y & pred)),
+            FP=int(np.count_nonzero(~y & pred)),
+            FN=int(np.count_nonzero(y & ~pred)),
+            TN=int(np.count_nonzero(~y & ~pred)),
         )
-        counts = [0, 0, 0, 0]
-        for actual, decision in zip(truth, pred, strict=True):
-            counts[2 * actual + decision] += 1
-        tn, fp, fn, tp = counts
-        confusion = ConfusionCounts(TP=tp, FP=fp, FN=fn, TN=tn)
         confusions[name] = confusion
-        model_metadata.append(ModelMetadata(name=name, column=column, kind=kind))
         points[name] = OperatingPoint(
             model=name,
             method="threshold" if kind == "prob" else "hard_label",
@@ -301,23 +160,10 @@ def evaluate(
             costs=settings.costs,
         )
         leaderboard[name] = _metrics(confusion, kind, truth, scores)
-        correctness[name] = bytes(a == b for a, b in zip(truth, pred, strict=True))
+        correctness[name] = (y == pred).tobytes()
 
     report = EvaluationReport(
-        metadata=DatasetMetadata(
-            display_name="Evaluation dataset",
-            row_count=total,
-            feature_count=sum("feature" in column_meta.roles for column_meta in columns),
-            columns=columns,
-            y_true=y_true,
-            pos_label=label_mapping.positive,
-            label_mapping=label_mapping,
-            model_names=names,
-            models=tuple(model_metadata),
-            id_col=id_col,
-            group_col=group_col,
-            time_col=time_col,
-        ),
+        metadata=metadata,
         config=settings,
         operating_points=points,
         leaderboard=leaderboard,

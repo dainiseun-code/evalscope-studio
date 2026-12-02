@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Overview, StudioDataSource } from "./api/contracts";
 import { ConfusionMatrix } from "./ConfusionMatrix";
+import { ProvenanceContext } from "./ProvenanceContext";
 import "./style.css";
 
 export function Studio({ source }: { source: StudioDataSource }) {
@@ -13,7 +14,10 @@ export function Studio({ source }: { source: StudioDataSource }) {
   }, [source]);
   const models = Object.entries(data?.confusions ?? {});
   return <>
-    <header><div className="mast"><strong>EvalScope</strong><span>Model evaluation</span><b>{source.mode === "Live" ? "Live studio" : "Offline snapshot"}</b></div></header>
+    <header>
+      <div className="mast"><strong>EvalScope</strong><span>Model evaluation</span><b>{source.mode === "Live" ? "Live studio" : "Offline snapshot"}</b></div>
+      <ProvenanceContext metadata={data?.metadata} />
+    </header>
     <main>
       {error ? <><h1>Report unavailable</h1><p role="alert">{error}</p></> :
        data === undefined ? <p role="status">Reading evaluation…</p> :

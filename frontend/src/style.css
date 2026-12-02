@@ -18,6 +18,12 @@ main,.mast { width: min(100% - 3rem, 74rem); margin: auto; }
 .mast strong { font-size: 1.2rem; letter-spacing: -.035em; }
 .mast span,.mast b { font-size: .85rem; }
 .mast b { margin-left: auto; color: var(--action); font-weight: 600; }
+.provenance { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem 1.5rem; padding: .55rem max(1.5rem, (100% - 74rem) / 2); background: var(--wash); font-size: .875rem; overflow-wrap: anywhere; }
+.audit { min-width: 0; }
+.audit summary { color: var(--action); cursor: pointer; width: fit-content; padding-block: .2rem; font-weight: 600; }
+.audit summary:hover { text-decoration: underline; }
+.audit summary:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+.audit[open] p { padding-block: .35rem; }
 main { padding: 3rem 0; overflow-wrap: anywhere; }
 h1,h2,h3,p { margin: 0; }
 h1 { font-size: 2rem; letter-spacing: -.035em; }
@@ -45,4 +51,5 @@ button:focus-visible { outline: 3px solid var(--action); outline-offset: -3px; }
   main,.mast { width: calc(100% - 2rem); }
   main { padding-top: 2rem; }
   .mast span { display: none; }
+  .provenance { padding-inline: 1rem; }
 }
