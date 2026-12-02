@@ -23,7 +23,8 @@ class CustomBuildHook(BuildHookInterface):
                     if not (live / name).is_file():
                         raise ValueError(f"Missing Live asset: {name}")
             snapshot = (static / "snapshot.html").read_text()
-            if snapshot.count('id="evalscope-snapshot"') < 1:
+            marker = '<script type="application/json" id="evalscope-snapshot">{}</script>'
+            if snapshot.count(marker) != 1:
                 raise ValueError("Snapshot slot missing")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise RuntimeError(
