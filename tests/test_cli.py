@@ -310,7 +310,7 @@ def test_open_setup_mapped_open_and_demo_wait(
     for args in (
         ["open", "--no-open", "--port", "0"],
         ["open", str(table), "--y-true", "y", "--model", "A=A", "--no-open"],
-        ["demo", "--preset", "six-row", "--no-open"],
+        ["demo", "--no-open"],
     ):
         result = runner.invoke(app, args)
         assert result.exit_code == 0, result.output
@@ -318,7 +318,7 @@ def test_open_setup_mapped_open_and_demo_wait(
     assert events == ["wait", "close"] * 3
     assert calls[0][0] is None and calls[0][1]["port"] == 0
     assert calls[1][0] == table and calls[1][1]["models"] == {"A": "A"}
-    assert calls[2][0].height == 6 and calls[2][1]["display_name"] == "six-row"
+    assert calls[2][0].height == 20_000 and calls[2][1]["display_name"] == "credit-showdown"
     assert all(options["no_open"] for _, options in calls)
 
 

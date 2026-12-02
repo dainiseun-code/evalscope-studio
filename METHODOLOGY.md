@@ -149,6 +149,27 @@ port) and same-origin browser context, and requires an unguessable per-launch
 header token for inspect, load and exports. It is a local application, not a
 multiuser service or a network-facing upload endpoint.
 
+## Synthetic stories
+
+Both presets return ordinary held-out prediction tables and mappings; the
+studio computes their findings on load. `credit-showdown` uses population seed
+20250301, repeated decisions on 4,000 synthetic customers and a binary outcome
+drawn once from a latent logistic risk. The baseline sees only part of that
+risk. The stronger model sees more signal, misses the west/new-tenure
+interaction, and receives additional noise in the final 28 days. Its score
+distortion changes both slope and offset. The third model uses a monotone
+correction fitted on a **separate synthetic population** (seed 9100). It does
+not fit to the displayed rows. Independent development populations (9101 and
+9102) were used to check the story design. Application fields are in coarse
+reporting bands; `noise_band` carries no signal by construction.
+
+`imbalanced-fraud` uses population seed 20250402. Two risk estimates observe
+different parts of a rare-event process. Scores are quantized, so a scalar
+cutoff can exceed review capacity. **Inspect alerts** uses the full frozen
+decision policy (including the ordinal boundary) rather than reapplying the
+cutoff after filtering. Neither generator changes the normal support floors,
+bootstrap draws or FDR criteria.
+
 ## What travels in a snapshot
 
 The live and offline clients render the same population counts. The offline
@@ -179,3 +200,15 @@ lossless JSON reader measured **848,102 bytes raw and 277,086 bytes gzip**.
 Snapshot comparisons in this document use gzip level 6. The JSON reader
 preserves distinct 64-bit integer IDs even when they are too large to display
 as JavaScript `Number` values without rounding.
+
+### E8 demo measurements
+
+`uv run python scripts/measure_demos.py` evaluates each frozen preset using
+its default points, inference settings and 200-row sample cap, writes the
+actual single HTML file and compresses those same bytes. These are
+development measurements, not sizes inferred from package metadata.
+
+| Complete demo | On disk (bytes) | Gzip level 6 (bytes) |
+| --- | ---: | ---: |
+| `credit-showdown` | 1,503,583 | 404,629 |
+| `imbalanced-fraud` | 1,173,641 | 319,041 |

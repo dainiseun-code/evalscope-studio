@@ -48,7 +48,7 @@ export function ThresholdControls({
   const [locked, setLocked] = useState(false),
     [method, setMethod] = useState("max_f1"),
     [floor, setFloor] = useState(0.8),
-    [capacity, setCapacity] = useState(10);
+    [capacity, setCapacity] = useState(2);
   const [draft, setDraft] = useState(costs),
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false);

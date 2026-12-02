@@ -6,6 +6,7 @@ import type {
   SavedChip,
 } from "./snapshotTypes";
 import type { Predicate } from "./slices";
+import { decisionLabel } from "./decisions";
 
 function canonical(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(canonical);
@@ -47,6 +48,12 @@ export function savedFilters(s: SnapshotState): SavedFilter[] {
 }
 export function toChip(f: SavedFilter, i: number): SavedChip {
   switch (f.kind) {
+    case "decision":
+      return {
+        id: `decision:${f.model}`,
+        label: decisionLabel(f.model, f.positive),
+        filter: f,
+      };
     case "redacted":
       return { id: `private:${i}`, label: "Filter redacted", filter: f };
     case "confusion":

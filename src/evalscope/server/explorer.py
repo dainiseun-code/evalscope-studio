@@ -17,7 +17,7 @@ from pydantic import JsonValue
 
 from ..config import Contract
 from ..evaluation import AnalysisContext
-from ..models import ConfusionFilter, DisagreementFilter, RowFilter
+from ..models import ConfusionFilter, DecisionFilter, DisagreementFilter, RowFilter
 from .filters import compile_filters, decision_plan, prediction_columns, truth_plan
 
 
@@ -88,7 +88,11 @@ def _distributions(
             if vals.size:
                 lo, hi = float(vals.min()), float(vals.max())
                 t = np.arange(11) / 10
-                edges = np.unique(lo * (1 - t) + hi * t) if lo != hi else np.array([lo])
+                # Prefer equal increments (e.g. 1, 1.5, 2, ...) without exposing
+                # a nominally integer edge one ulp above the integer. The convex
+                # form handles ranges whose difference would overflow Float64.
+                grid = np.linspace(lo, hi, 11) if math.isfinite(hi - lo) else lo * (1 - t) + hi * t
+                edges = np.unique(grid)
                 if len(edges) == 1:
                     edges = np.repeat(edges, 2)
                 group = np.searchsorted(edges[1:-1], vals, side="right")
@@ -182,7 +186,7 @@ def _sort_model(
             raise ValueError(f"unknown model {model!r}")
         return model
     for chip in reversed(filters):
-        if isinstance(chip, ConfusionFilter):
+        if isinstance(chip, (ConfusionFilter, DecisionFilter)):
             return chip.model
         if isinstance(chip, DisagreementFilter):
             if chip.quadrant == "only_a_right":
@@ -203,6 +207,8 @@ def _normalize(filters: Sequence[RowFilter]) -> tuple[RowFilter, ...]:
         matrix: tuple[str, ...] | None = None
         if isinstance(f, ConfusionFilter):
             matrix = ("confusion", f.model)
+        if isinstance(f, DecisionFilter):
+            matrix = ("decision", f.model)
         if isinstance(f, DisagreementFilter):
             matrix = ("disagreement", f.a, f.b)
         if matrix is not None:

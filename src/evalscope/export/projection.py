@@ -18,6 +18,7 @@ from ..metrics.slice_discovery import partition
 from ..models import (
     CapturedCohort,
     ConfusionFilter,
+    DecisionFilter,
     DisagreementFilter,
     EvaluationReport,
     FeatureFilter,
@@ -267,7 +268,7 @@ def project(
     public_chips: tuple[RowFilter | RedactedFilter, ...] = tuple(
         RedactedFilter()
         if hidden
-        and not isinstance(f, (ConfusionFilter, DisagreementFilter))
+        and not isinstance(f, (ConfusionFilter, DisagreementFilter, DecisionFilter))
         and not (isinstance(f, SliceFilter) and f.predicate in approved)
         else f
         for f in chips
@@ -350,6 +351,9 @@ def project(
     for name, scores_mask in context.masks.items():
         pred = scores_mask[pool]
         correct[name] = pred == y
+        alert_count = int(np.count_nonzero(scores_mask))
+        add((DecisionFilter(model=name, positive=True),), alert_count, pred)
+        add((DecisionFilter(model=name, positive=False),), len(ds.y) - alert_count, ~pred)
         cells: dict[Cell, Mask] = {
             "TP": y & pred,
             "FP": ~y & pred,

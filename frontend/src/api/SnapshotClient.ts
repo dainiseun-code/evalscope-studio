@@ -2,6 +2,7 @@ import type { Overview, StudioDataSource } from "./contracts";
 import type { SavedFilter, SnapshotState } from "./snapshotTypes";
 import { isRedacted, resolveCohort } from "./snapshotCohorts";
 import { parse, stringify } from "lossless-json";
+import { parseDisplayJSON } from "./displayJson";
 
 type Envelope = {
   schema_version?: string;
@@ -9,15 +10,6 @@ type Envelope = {
   state?: SnapshotState;
   markdown?: string;
 };
-/** Display unsafe integer tokens as decimal strings, never rounded doubles.
- * Other numeric chart quantities remain JS numbers. */
-function displayNumber(token: string) {
-  const number = Number(token);
-  return !Number.isSafeInteger(number) && /^-?\d+$/.test(token)
-    ? token
-    : number;
-}
-
 export class SnapshotClient implements StudioDataSource {
   readonly mode = "Snapshot";
   state: SnapshotState = {};
@@ -40,7 +32,7 @@ export class SnapshotClient implements StudioDataSource {
     let envelope: Envelope;
     const raw = this.read() ?? "";
     try {
-      envelope = parse(raw, null, displayNumber) as Envelope;
+      envelope = parseDisplayJSON<Envelope>(raw);
     } catch {
       throw Error("The embedded snapshot is missing or unreadable.");
     }
@@ -54,6 +46,32 @@ export class SnapshotClient implements StudioDataSource {
       (typeof report !== "object" || Array.isArray(report))
     )
       throw Error("The embedded report is unreadable.");
+    if (
+      report &&
+      Object.hasOwn(report, "schema_version") &&
+      report.schema_version !== "1.0"
+    )
+      throw Error(
+        "Unsupported embedded report schema version. Open a schema 1.0 report.",
+      );
+    const rows = report?.sample_rows ?? [],
+      cohorts = report?.cohorts ?? [];
+    if (!Array.isArray(rows) || !Array.isArray(cohorts))
+      throw Error("The snapshot sample pool or cohort list is invalid.");
+    for (const cohort of cohorts) {
+      if (
+        !cohort ||
+        !Array.isArray(cohort.filters) ||
+        !Array.isArray(cohort.sample_indices) ||
+        cohort.sample_indices.some(
+          (i) => !Number.isSafeInteger(i) || i < 0 || i >= rows.length,
+        ) ||
+        new Set(cohort.sample_indices).size !== cohort.sample_indices.length
+      )
+        throw Error(
+          "Invalid snapshot cohort membership: sample indices must be distinct integers within the embedded row pool.",
+        );
+    }
     if (
       report &&
       isRedacted(report) &&

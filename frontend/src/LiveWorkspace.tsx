@@ -20,6 +20,7 @@ import { ComparisonView } from "./ComparisonView";
 import { CalibrationTrends } from "./CalibrationTrends";
 import { SliceCards } from "./SliceCards";
 import { replaceChip, useQuery, saveFile } from "./store/live";
+import { alertsChip } from "./api/decisions";
 const titles: Record<View, string> = {
   overview: "Overview & operating point",
   calibration: "Calibration & trends",
@@ -351,6 +352,17 @@ export function LiveWorkspace({
           {activeOverview ? (
             <OverviewView
               report={activeOverview}
+              activeModel={model}
+              onInspectAlerts={(name) => {
+                const chip = alertsChip(name);
+                setChips((cs) => [
+                  ...cs.filter(
+                    (c) => c.id !== chip.id && c.id !== `confusion:${name}`,
+                  ),
+                  chip,
+                ]);
+                document.getElementById("error-explorer")?.focus();
+              }}
               onCell={selectCell}
               selected={confusions}
               live
@@ -555,7 +567,7 @@ export function LiveWorkspace({
           </div>
         </section>
       )}
-      <div id="error-explorer">
+      <div id="error-explorer" tabIndex={-1}>
         <ErrorExplorer
           api={api}
           metadata={meta}

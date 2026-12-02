@@ -1,5 +1,6 @@
 import type { Overview, StudioDataSource } from "./contracts";
 import type { LiveActions, RequestBody, Routes } from "./liveTypes";
+import { parseDisplayJSON } from "./displayJson";
 
 export class LiveClient implements StudioDataSource, LiveActions {
   readonly mode = "Live";
@@ -61,7 +62,10 @@ export class LiveClient implements StudioDataSource, LiveActions {
     body: RequestBody,
     signal?: AbortSignal,
   ): Promise<Routes[K]> {
-    return (await this.response(route, body, signal)).json();
+    const res = await this.response(route, body, signal);
+    return route === "rows"
+      ? parseDisplayJSON<Routes[K]>(await res.text())
+      : res.json();
   }
   async download(route: "export/rows" | "export/snapshot", body: RequestBody) {
     const res = await this.response(route, body);

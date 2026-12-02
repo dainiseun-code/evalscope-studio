@@ -22,6 +22,7 @@ import { CalibrationTrends } from "./CalibrationTrends";
 import { SliceCards } from "./SliceCards";
 import { fmt } from "./PopulationChart";
 import { downloadBlob, copyText } from "./fileActions";
+import { alertsChip } from "./api/decisions";
 
 const titles: Record<View | "explorer", string> = {
   overview: "Overview & operating point",
@@ -80,7 +81,7 @@ function EmbeddedExplorer({
     page = paging.key === pageKey ? paging.page : 0,
     size = 20;
   return (
-    <section className="view-stack explorer">
+    <section className="view-stack explorer" id="error-explorer" tabIndex={-1}>
       <div>
         <h2>Error explorer</h2>
         <p>
@@ -492,6 +493,17 @@ export function SnapshotWorkspace({
         <OverviewView
           key={epoch}
           report={active}
+          activeModel={model}
+          onInspectAlerts={(name) => {
+            const chip = alertsChip(name);
+            setChips((cs) => [
+              ...cs.filter(
+                (c) => c.id !== chip.id && c.id !== `confusion:${name}`,
+              ),
+              chip,
+            ]);
+            document.getElementById("error-explorer")?.focus();
+          }}
           onCell={selectConf}
           selected={conf}
         />

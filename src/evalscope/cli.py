@@ -268,7 +268,7 @@ def open_studio(
 @app.command()
 def demo(
     *,
-    preset: Annotated[str, typer.Option(help="Synthetic demo preset name.")] = "six-row",
+    preset: Annotated[str, typer.Option(help="Synthetic demo preset name.")] = "credit-showdown",
     port: Port = None,
     no_open: NoOpen = False,
     max_sample_rows: Cap = None,

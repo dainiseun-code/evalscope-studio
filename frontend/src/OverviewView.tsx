@@ -46,6 +46,7 @@ export function ModelPoint({
   point,
   grid = [],
   onCell,
+  inspectAlerts,
   selected,
   live,
 }: {
@@ -54,6 +55,7 @@ export function ModelPoint({
   point?: Point;
   grid?: SweepPoint[];
   onCell?: (cell: Quadrant | null) => void;
+  inspectAlerts?: () => void;
   selected?: Quadrant | null;
   live?: boolean;
 }) {
@@ -82,6 +84,18 @@ export function ModelPoint({
     <div className="model-point">
       <h3>{model}</h3>
       <p className="point-policy">Captured: {pointLabel(point)}</p>
+      {inspectAlerts && point && point.method !== "hard_label" && (
+        <div className="finding-actions">
+          <button disabled={!!preview} onClick={inspectAlerts}>
+            Inspect alerts
+          </button>
+          <span className="detail">
+            {preview
+              ? "Return to the captured decision to inspect its alerts."
+              : `Rows that ${model} flags at this operating point.`}
+          </span>
+        </div>
+      )}
       {live ? null : grid.length > 0 ? (
         <div className="point-control">
           <label>
@@ -170,11 +184,15 @@ export function OverviewView({
   onCell,
   selected,
   live,
+  activeModel,
+  onInspectAlerts,
 }: {
   report: Overview;
   onCell?: (model: string, cell: Quadrant | null) => void;
   selected?: Record<string, Quadrant>;
   live?: boolean;
+  activeModel?: string;
+  onInspectAlerts?: (model: string) => void;
 }) {
   const names = modelNames(report),
     curves = names.flatMap((name) =>
@@ -192,6 +210,11 @@ export function OverviewView({
               <ModelPoint
                 key={model}
                 model={model}
+                inspectAlerts={
+                  model === activeModel && onInspectAlerts
+                    ? () => onInspectAlerts(model)
+                    : undefined
+                }
                 live={live}
                 selected={selected ? (selected[model] ?? null) : undefined}
                 onCell={(c) => onCell?.(model, c)}

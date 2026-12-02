@@ -265,6 +265,12 @@ class DisagreementFilter(Contract):
     quadrant: Literal["both_right", "only_b_right", "only_a_right", "both_wrong"]
 
 
+class DecisionFilter(Contract):
+    kind: Literal["decision"] = "decision"
+    model: str
+    positive: bool = True
+
+
 class FeatureFilter(Contract):
     kind: Literal["feature"] = "feature"
     predicate: PredicateNode
@@ -285,7 +291,12 @@ class SearchFilter(Contract):
 
 
 RowFilter = Annotated[
-    ConfusionFilter | DisagreementFilter | FeatureFilter | SliceFilter | SearchFilter,
+    ConfusionFilter
+    | DisagreementFilter
+    | FeatureFilter
+    | SliceFilter
+    | SearchFilter
+    | DecisionFilter,
     Field(discriminator="kind"),
 ]
 

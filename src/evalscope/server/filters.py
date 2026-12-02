@@ -13,6 +13,7 @@ from ..evaluation import AnalysisContext
 from ..metrics.slice_discovery import Partition, partition
 from ..models import (
     ConfusionFilter,
+    DecisionFilter,
     DisagreementFilter,
     FeatureFilter,
     PredicateCondition,
@@ -241,6 +242,9 @@ class _Compiler:
         return _combine(parts, conjunction=False)
 
     def chip(self, selection: RowFilter) -> PredicatePlan:
+        if isinstance(selection, DecisionFilter):
+            decision = self.decision(selection.model)
+            return decision if selection.positive else _not(decision)
         if isinstance(selection, ConfusionFilter):
             decision = self.decision(selection.model)
             return _combine(

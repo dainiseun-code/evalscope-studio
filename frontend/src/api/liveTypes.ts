@@ -11,6 +11,7 @@ import type { Predicate, SliceLens, SliceRun } from "./slices";
 export type View = "overview" | "calibration" | "comparison" | "slices";
 export type Costs = { tp: number; fp: number; fn: number; tn: number };
 export type RowFilter =
+  | { kind: "decision"; model: string; positive: boolean }
   | { kind: "confusion"; model: string; cell: Quadrant }
   | { kind: "disagreement"; a: string; b: string; quadrant: VerdictCell }
   | {

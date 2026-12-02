@@ -45,7 +45,8 @@ def test_deterministic_bounded_joint_pool_and_cohort_indices(six_row_oracle: pl.
     )
     assert [report.sample_rows[i]["id"] for i in primary.sample_indices] == ["r3", "r2"]
     pool_ids = {r["id"] for r in report.sample_rows}
-    assert len(report.cohorts) == 1 + 4 * 2 + 2 * 4
+    # All rows; four cells + two decision states per model; four quadrants per direction.
+    assert len(report.cohorts) == 1 + (4 + 2) * 2 + 2 * 4
     for c in report.cohorts:
         live = filtered_frame(ctx, c.filters)
         assert c.total == live.height
