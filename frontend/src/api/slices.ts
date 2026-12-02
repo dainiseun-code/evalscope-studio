@@ -1,0 +1,76 @@
+import type { Estimate, Point } from "./contracts";
+
+export type SliceLens =
+  "overall_error" | "fnr" | "fpr" | "brier" | "log_loss" | "model_b_regression";
+export const lensNames: Record<SliceLens, string> = {
+  overall_error: "Overall error",
+  fnr: "False negative rate",
+  fpr: "False positive rate",
+  brier: "Brier loss",
+  log_loss: "Log loss",
+  model_b_regression: "Model B regressions",
+};
+type Literal = string | number | boolean | null;
+export type Predicate = {
+  operator: string;
+  column?: string;
+  value?: Literal;
+  values?: Literal[];
+  children?: Predicate[];
+  numeric?: boolean;
+  impute?: number | null;
+};
+export interface SliceResult {
+  label: string;
+  sources?: string[];
+  predicate: Predicate;
+  status: "verified" | "exploratory" | "unavailable";
+  reasons?: string[];
+  discovery_support: number;
+  verification_support: number;
+  discovery_mean?: number | null;
+  discovery_lift?: number | null;
+  verification_fraction?: number | null;
+  complement_support?: number | null;
+  effective_slice_groups?: number | null;
+  effective_complement_groups?: number | null;
+  valid_draws?: number | null;
+  method?: string | null;
+  calibration_bias?: number | null;
+  baseline?: Estimate | null;
+  slice_estimate?: Estimate | null;
+  lift?: Estimate | null;
+  p_value?: number | null;
+  q_value?: number | null;
+}
+export interface SliceRun {
+  model: string;
+  lens: SliceLens;
+  pair?: [string, string] | null;
+  partition_id: string;
+  seed: number;
+  discovery_rows: number;
+  verification_rows: number;
+  discovery_groups?: number | null;
+  verification_groups?: number | null;
+  discovery_prevalence?: number | null;
+  verification_prevalence?: number | null;
+  discovery_eligible: number;
+  verification_eligible: number;
+  family_size: number;
+  results: SliceResult[];
+  notes?: string[];
+  reason?: string | null;
+  operating_points?: Record<string, Point>;
+  settings?: Record<string, unknown>;
+}
+export interface SliceInspection {
+  partition_id: string;
+  model: string;
+  lens: SliceLens;
+  pair?: [string, string] | null;
+  scope: "verification" | "all";
+  predicate: Predicate;
+  label: string;
+}
+export type InspectCallback = (selection: SliceInspection | null) => void;

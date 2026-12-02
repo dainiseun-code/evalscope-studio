@@ -4,15 +4,16 @@ import { OverviewView } from "./OverviewView";
 import { modelNames } from "./api/contracts";
 import { CalibrationTrends } from "./CalibrationTrends";
 import { ComparisonView } from "./ComparisonView";
+import { WeakSliceDiscovery } from "./SliceCards";
 import { ProvenanceContext } from "./ProvenanceContext";
 import "./style.css";
 
 export function Studio({ source }: { source: StudioDataSource }) {
   const [data, setData] = useState<Overview | null>();
   const [error, setError] = useState("");
-  const [view, setView] = useState<"overview" | "calibration" | "comparison">(
-    "overview",
-  );
+  const [view, setView] = useState<
+    "overview" | "calibration" | "comparison" | "slices"
+  >("overview");
   useEffect(() => {
     let active = true;
     source
@@ -82,11 +83,19 @@ export function Studio({ source }: { source: StudioDataSource }) {
               >
                 Model comparison
               </button>
+              <button
+                aria-pressed={view === "slices"}
+                onClick={() => setView("slices")}
+              >
+                Weak-slice discovery
+              </button>
             </nav>
             {view === "overview" ? (
               <OverviewView report={data} />
             ) : view === "comparison" ? (
               <ComparisonView report={data} />
+            ) : view === "slices" ? (
+              <WeakSliceDiscovery report={data} mode={source.mode} />
             ) : (
               <CalibrationTrends report={data} />
             )}

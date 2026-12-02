@@ -30,6 +30,10 @@ class EvalConfig(Contract):
     interval_level: OpenProbability = 0.95
     calibration_bins: PositiveCount = 10
     min_slice_support: PositiveCount = 50
+    inference_rounds: PositiveCount = 1999
+    scan_bins: Annotated[int, Field(ge=5, le=8)] = 6
+    category_limit: PositiveCount = 12
+    max_candidates: PositiveCount = 64
     min_verification_groups: PositiveCount = 30
     max_slice_depth: Literal[2, 3] = 3
     fdr: OpenProbability = 0.05

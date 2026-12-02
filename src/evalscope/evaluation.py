@@ -32,6 +32,7 @@ from .models import (
     PairedComparison,
     PathInput,
     SamplePrivacy,
+    SliceRun,
 )
 
 if TYPE_CHECKING:
@@ -110,6 +111,7 @@ def evaluate(
     config: EvalConfig | None = None,
     operating_points: Mapping[str, OperatingPoint] | None = None,
     inference: bool = True,
+    include_slices: bool = True,
 ) -> EvaluationReport:
     """Evaluate ordered binary predictions without starting a server."""
     return analyze_dataset(
@@ -129,6 +131,7 @@ def evaluate(
         config=config,
         operating_points=operating_points,
         inference=inference,
+        include_slices=include_slices,
     )
 
 
@@ -138,12 +141,19 @@ def analyze_dataset(
     config: EvalConfig | None = None,
     operating_points: Mapping[str, OperatingPoint] | None = None,
     inference: bool = True,
+    include_slices: bool = True,
 ) -> EvaluationReport:
     """Compute a report from already validated, aligned observations."""
-    return analyze_context(prepare_context(dataset, config, operating_points), inference=inference)
+    return analyze_context(
+        prepare_context(dataset, config, operating_points),
+        inference=inference,
+        include_slices=include_slices,
+    )
 
 
-def analyze_context(context: AnalysisContext, *, inference: bool = True) -> EvaluationReport:
+def analyze_context(
+    context: AnalysisContext, *, inference: bool = True, include_slices: bool = True
+) -> EvaluationReport:
     """Build a report; bootstrap inference is conditional on the existing operating points."""
     from .metrics.bootstrap import bootstrap_metrics, summarize
 
@@ -233,6 +243,17 @@ def analyze_context(context: AnalysisContext, *, inference: bool = True) -> Eval
         )
         for a, b in pairs
     )
+    slice_runs: tuple[SliceRun, ...] = ()
+    if include_slices:
+        from .metrics.slice_discovery import partition
+        from .metrics.slices import run_slices
+
+        assignment = partition(y, dataset.groups, settings.seed)
+        main_run = run_slices(context, assignment=assignment)
+        slice_runs = (main_run,)
+        if settings.default_pair is not None and settings.slice_lens != "model_b_regression":
+            regression = run_slices(context, lens="model_b_regression", assignment=assignment)
+            slice_runs += (regression,)
 
     report = EvaluationReport(
         metadata=metadata,
@@ -246,6 +267,8 @@ def analyze_context(context: AnalysisContext, *, inference: bool = True) -> Eval
         trends=trend_results,
         comparisons=comparisons,
         comparison_reason=None if pairs else SINGLE_MODEL_REASON,
+        slice_runs=slice_runs,
+        slices=tuple(result for run in slice_runs for result in run.results),
         privacy=SamplePrivacy(population_total=total, sample_cap=cap, redacted=cap == 0),
     )
     report._context = context

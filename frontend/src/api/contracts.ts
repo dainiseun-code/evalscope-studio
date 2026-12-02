@@ -106,6 +106,7 @@ export interface TrendPeriod {
   average_precision: number | null;
 }
 export interface Overview {
+  slice_runs?: import("./slices").SliceRun[];
   comparisons?: PairedComparison[];
   privacy?: { redacted: boolean; sample_cap?: number };
   config?: {

@@ -202,24 +202,49 @@ class PairedComparison(Contract):
 
 class PredicateCondition(Contract):
     column: str
-    operator: Literal["lt", "le", "eq", "ne", "ge", "gt", "is_null", "is_not_null"]
+    operator: Literal[
+        "lt",
+        "le",
+        "eq",
+        "ne",
+        "ge",
+        "gt",
+        "is_null",
+        "is_not_null",
+        "is_in",
+        "not_in",
+        "ne_missing",
+        "is_null_or_in",
+        "f32_le",
+        "f32_gt",
+    ]
     value: Label | None = None
+    values: Annotated[tuple[Label, ...], Field(strict=False)] = ()
+    numeric: bool = False
+    impute: FiniteFloat | None = None
 
     @model_validator(mode="after")
     def _validate_value(self) -> Self:
-        if (self.operator in ("is_null", "is_not_null")) != (self.value is None):
-            raise ValueError("only null predicates omit a value")
+        membership = self.operator in ("is_in", "not_in", "is_null_or_in")
+        if (membership or self.operator in ("is_null", "is_not_null")) != (self.value is None):
+            raise ValueError("only membership and null predicates omit the scalar value")
+        if self.values and not membership:
+            raise ValueError("only membership predicates take a list of values")
+        if (self.operator in ("f32_le", "f32_gt")) != (self.impute is not None):
+            raise ValueError("tree numeric predicates must freeze their imputation value")
+        if self.impute is not None and not isinstance(self.value, (float, int)):
+            raise ValueError("tree thresholds must be numeric")
         return self
 
 
 class PredicateAnd(Contract):
     operator: Literal["and"] = "and"
-    children: Annotated[tuple[PredicateNode, ...], Field(min_length=2)]
+    children: Annotated[tuple[PredicateNode, ...], Field(min_length=2, strict=False)]
 
 
 class PredicateOr(Contract):
     operator: Literal["or"] = "or"
-    children: Annotated[tuple[PredicateNode, ...], Field(min_length=2)]
+    children: Annotated[tuple[PredicateNode, ...], Field(min_length=2, strict=False)]
 
 
 PredicateNode = Annotated[
@@ -243,6 +268,39 @@ class SliceResult(Contract):
     family_size: NonNegativeCount
     status: Literal["verified", "exploratory", "unavailable"]
     reasons: tuple[str, ...] = ()
+    label: str = ""
+    sources: tuple[str, ...] = ()
+    discovery_mean: FiniteFloat | None = None
+    discovery_lift: FiniteFloat | None = None
+    verification_fraction: Probability | None = None
+    complement_support: NonNegativeCount = 0
+    effective_slice_groups: FiniteFloat | None = None
+    effective_complement_groups: FiniteFloat | None = None
+    valid_draws: NonNegativeCount = 0
+    method: str | None = None
+    calibration_bias: FiniteFloat | None = None
+
+
+class SliceRun(Contract):
+    model: str
+    lens: SliceLens
+    pair: tuple[str, str] | None = None
+    partition_id: str
+    seed: NonNegativeCount
+    discovery_rows: NonNegativeCount = 0
+    verification_rows: NonNegativeCount = 0
+    discovery_groups: NonNegativeCount | None = None
+    verification_groups: NonNegativeCount | None = None
+    discovery_prevalence: Probability | None = None
+    verification_prevalence: Probability | None = None
+    discovery_eligible: NonNegativeCount = 0
+    verification_eligible: NonNegativeCount = 0
+    family_size: NonNegativeCount = 0
+    results: tuple[SliceResult, ...] = ()
+    notes: tuple[str, ...] = ()
+    reason: str | None = None
+    operating_points: dict[str, OperatingPoint] = Field(default_factory=dict)
+    settings: EvalConfig
 
 
 class SamplePrivacy(Contract):
@@ -265,6 +323,7 @@ class EvaluationReport(Contract):
     comparisons: tuple[PairedComparison, ...] = ()
     comparison_reason: str | None = None
     slices: tuple[SliceResult, ...] = ()
+    slice_runs: tuple[SliceRun, ...] = ()
     sample_rows: tuple[dict[str, JsonValue], ...] = ()
     privacy: SamplePrivacy
 

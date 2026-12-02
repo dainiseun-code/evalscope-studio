@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Calibration, Overview, TrendPeriod } from "./api/contracts";
 import { pointLabel } from "./OverviewView";
 import { modelNames } from "./api/contracts";
+import { CalibrationBiasRanking } from "./SliceCards";
 import { PopulationChart, fmt } from "./PopulationChart";
 
 function Reliability({
@@ -211,6 +212,7 @@ export function CalibrationTrends({ report }: { report: Overview }) {
           threshold={report.operating_points?.[model]?.threshold}
         />
       </section>
+      <CalibrationBiasRanking report={report} model={model} />
       <section>
         <h2>Time trends</h2>
         {!periods.length ? (

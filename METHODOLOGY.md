@@ -81,6 +81,53 @@ seeded rows serve all model pairs. Redacted captures replace individual points
 with a population 2D histogram. The score-difference histogram always counts
 the full population.
 
+## Searching for weak slices
+
+An exhaustive search on the same labels used to judge a rule rewards chance.
+We partition first. Row-level classification uses a seeded, truth-stratified
+50/50 split; grouped classification uses two-fold stratified **group** splits.
+The actual sample sizes need not be exactly half. The assignment is shared by
+models and lenses. FNR consumes positive rows only, FPR consumes negatives
+only, and the B-regression lens measures `A correct AND B wrong` over **all**
+rows. A missing eligible class is not an invitation to pool the halves.
+
+The scan's quantiles, retained categories, the tree's imputation values and
+its split thresholds are learned on eligible Discovery rows only. Missing,
+rare and previously unseen categories have explicit indicator semantics. Tree
+numeric inputs round to Float32 **before** comparison against sklearn's
+double-precision threshold. In particular the complement of an ordinary
+one-hot level includes nulls; the complement of `MISSING` excludes nulls;
+the complement of `OTHER` includes the retained levels **and nulls**. Rules,
+table filters and the two copied snippets use the same typed predicate.
+
+Let `s` be a slice's Verification mean, `c` its disjoint complement's mean,
+and `m` the mean on **all eligible Verification rows**. The lift is
+`d = s − m = (1 − n_s/n_v)(s − c)`. A Wilson interval describes a slice
+**rate**, not its lift. For independent rows we jointly bootstrap the slice
+and overall mean. Rate tests use one-sided Fisher against the disjoint
+complement; loss tests use `(1 + count(d* ≤ 0))/(1+B_valid)`.
+
+For grouped inference let `S_sg, n_sg` be slice sum and count in group g
+and `S_g, n_g` the full eligible sum and count. Use the Hájek residual
+`ψ_g = (S_sg − n_sg s)/n_s − (S_g − n_g m)/n_v` and
+`SE² = G/(G−1) Σ ψ_g²`. Each whole-cluster resample recomputes both means
+and its own `SE*`; a group drawn twice contributes two copies, not a squared
+multiplicity. Nondegenerate replicates yield `T* = (d*−d)/SE*`. The interval
+is `[d−T*_high SE, d−T*_low SE]` using the same finite-sample order ranks.
+The one-sided test counts `T* ≥ d/SE` with a plus-one correction. Studentizing
+matters when a few clusters carry most of the loss.
+
+Both member and nonmember groups need Kish effective support
+`G_eff = (Σn_g)²/Σn_g² ≥ 30` by default, and
+`2^(−min(G_eff_slice,G_eff_comp)) × M < .05`. Many rows from one entity
+do not supply many independent chances to observe a rare cluster regime.
+Every frozen candidate, including failures assigned an effective p of one,
+counts toward the Benjamini–Hochberg family `M`. A verified result requires
+adequate support, valid inference, a strictly positive **lower lift bound**
+and an adjusted `q < .05` at the defaults. Otherwise the candidate stays
+visible as exploratory. Neither full-data supervised threshold tuning nor
+repeated human searches after viewing Verification are protected by this FDR.
+
 ## What travels in a snapshot
 
 The live and offline clients render the same population counts. The offline

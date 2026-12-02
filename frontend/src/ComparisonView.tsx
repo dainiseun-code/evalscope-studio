@@ -9,6 +9,8 @@ import {
 import { orderedPair } from "./api/orderedPair";
 import { fmt, PopulationChart } from "./PopulationChart";
 import { pointLabel } from "./OverviewView";
+import { RegressionSlices } from "./SliceCards";
+import type { InspectCallback } from "./api/slices";
 
 export interface ComparisonCohort {
   model_a: string;
@@ -209,8 +211,7 @@ function Diagnostics({
               xLabel="B score minus A score"
               yLabel="Population rows"
               xLabels={h.counts.map(
-                (_, i) =>
-                  `${fmt(h.edges[i])} to ${fmt(h.edges[i + 1])}`,
+                (_, i) => `${fmt(h.edges[i])} to ${fmt(h.edges[i + 1])}`,
               )}
               series={[
                 { name: "Population", points: h.counts.map((v, i) => [i, v]) },
@@ -228,10 +229,12 @@ export function ComparisonView({
   report,
   onCohortChange,
   initialPair,
+  onSliceInspect,
 }: {
   report: Overview;
   onCohortChange?: (selection: ComparisonCohort | null) => void;
   initialPair?: [string, string];
+  onSliceInspect?: InspectCallback;
 }) {
   const models = modelNames(report);
   const saved = initialPair ?? report.config?.default_pair;
@@ -256,6 +259,7 @@ export function ComparisonView({
     setPair([A, B]);
     setCell(null);
     onCohortChange?.(null);
+    onSliceInspect?.(null);
   };
   const pick = (k: VerdictCell | null) => {
     setCell(k);
@@ -409,11 +413,16 @@ export function ComparisonView({
               <p>McNemar result not captured.</p>
             )}
           </section>
-          <Diagnostics
-            pair={pair}
-            redacted={redacted}
-          />
+          <Diagnostics pair={pair} redacted={redacted} />
         </>
+      )}
+      {models.length >= 2 && (
+        <RegressionSlices
+          report={report}
+          a={a}
+          b={b}
+          onInspect={onSliceInspect}
+        />
       )}
     </div>
   );
