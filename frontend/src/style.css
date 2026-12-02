@@ -280,6 +280,25 @@ button:focus-visible {
   color: var(--muted);
   display: block;
 }
+.pair-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+}
+.pair-controls .swap {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  width: auto;
+  color: var(--action);
+  font-size: 0.875rem;
+}
+.density-grid {
+  display: block;
+  width: min(100%, 18rem);
+  margin: 0.6rem 0;
+}
 .view-stack select {
   display: block;
   font: inherit;

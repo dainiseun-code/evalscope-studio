@@ -3,13 +3,16 @@ import type { Overview, StudioDataSource } from "./api/contracts";
 import { OverviewView } from "./OverviewView";
 import { modelNames } from "./api/contracts";
 import { CalibrationTrends } from "./CalibrationTrends";
+import { ComparisonView } from "./ComparisonView";
 import { ProvenanceContext } from "./ProvenanceContext";
 import "./style.css";
 
 export function Studio({ source }: { source: StudioDataSource }) {
   const [data, setData] = useState<Overview | null>();
   const [error, setError] = useState("");
-  const [view, setView] = useState<"overview" | "calibration">("overview");
+  const [view, setView] = useState<"overview" | "calibration" | "comparison">(
+    "overview",
+  );
   useEffect(() => {
     let active = true;
     source
@@ -73,9 +76,17 @@ export function Studio({ source }: { source: StudioDataSource }) {
               >
                 Calibration &amp; trends
               </button>
+              <button
+                aria-pressed={view === "comparison"}
+                onClick={() => setView("comparison")}
+              >
+                Model comparison
+              </button>
             </nav>
             {view === "overview" ? (
               <OverviewView report={data} />
+            ) : view === "comparison" ? (
+              <ComparisonView report={data} />
             ) : (
               <CalibrationTrends report={data} />
             )}

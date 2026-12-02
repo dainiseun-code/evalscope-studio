@@ -47,6 +47,7 @@ export function Leaderboard({ report }: { report: Overview }) {
                   </small>
                 )}
                 {m.reason && <small>{m.reason}</small>}
+                {m.uncertainty_reason && <small>{m.uncertainty_reason}</small>}
                 <small>
                   {m.unit?.replaceAll("_", " ")}
                   {m.denominator != null

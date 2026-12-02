@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { init, use } from "echarts/core";
-import { LineChart, BarChart } from "echarts/charts";
+import { LineChart, BarChart, ScatterChart } from "echarts/charts";
 import { GridComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 
-use([LineChart, BarChart, GridComponent, CanvasRenderer]);
+use([LineChart, BarChart, ScatterChart, GridComponent, CanvasRenderer]);
 export type Series = { name: string; points: [number, number | null][] };
 interface Props {
   title: string;
-  kind: "line" | "bar";
+  kind: "line" | "bar" | "scatter";
   series: Series[];
   xLabel: string;
   yLabel: string;
@@ -106,7 +106,7 @@ export function PopulationChart({
           </details>
         </>
       ) : (
-        <p>Population chart values not captured.</p>
+        <p>Chart values not captured.</p>
       )}
     </figure>
   );

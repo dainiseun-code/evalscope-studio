@@ -50,6 +50,37 @@ calculated at **distinct forecast values**. The binned version instead
 decomposes the Brier score of the *bin-mean forecasts*. Those scores need not
 be equal. These views diagnose predictions; they never fit a recalibrator.
 
+## Paired inference
+
+Bootstrap intervals are conditional on the selected operating point. In row
+mode we resample within each truth stratum. For grouped data we sample the
+same number of whole groups with replacement, retaining every row of each
+drawn group, including repeated copies. Each draw uses its realized row
+denominator. Models share draws, so `B − A` includes the covariance between
+their errors. Subtracting endpoints of separate intervals is not a paired CI.
+
+For each metric we omit undefined replicates, requiring at least 50 and at
+least 80% of the requested draws. For `B` finite paired deltas, the inclusive
+two-sided empirical p-value is `min(1, 2*(1 + min(#d≤0, #d≥0))/(1+B))`.
+With `alpha = 1 − level`, set `k = ceil(alpha*(B+1)/2) − 1`. For positive
+`k`, the endpoints are sorted draws `k` and `B−k+1`, counting from **one**.
+This is not an interpolated percentile: zero is outside this closed interval
+if and only if `p < alpha`. If the requested level has no finite endpoint
+rank, we disclose the resolution limit. Significance does not tell you
+whether a change is desirable: improvements are positive for AUC and F1,
+negative for Brier and cost.
+
+McNemar tests discordant *rows*: a two-sided exact binomial test below 25
+discordances, otherwise a continuity-corrected chi-square test. With repeated
+entities use the paired **cluster** intervals to assess a change; counting
+correlated rows as independent discordances can overstate evidence.
+
+Score agreement samples carry only the two scores and truth, with a separate
+ceiling of 256 points per pair (also limited by the configured cap). The same
+seeded rows serve all model pairs. Redacted captures replace individual points
+with a population 2D histogram. The score-difference histogram always counts
+the full population.
+
 ## What travels in a snapshot
 
 The live and offline clients render the same population counts. The offline

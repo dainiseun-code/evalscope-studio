@@ -16,6 +16,9 @@ export interface DatasetMetadata {
   model_names?: string[];
 }
 export interface Estimate {
+  uncertainty_reason?: string | null;
+  requested_draws?: number | null;
+  valid_draws?: number | null;
   value: number | null;
   interval?: {
     lower: number;
@@ -39,6 +42,31 @@ export interface Point {
   solver?: string | null;
   costs?: { tp: number; fp: number; fn: number; tn: number };
   objective?: "cost" | "payoff";
+}
+export type VerdictCell =
+  "both_right" | "both_wrong" | "only_a_right" | "only_b_right";
+export interface PairedComparison {
+  model_a: string;
+  model_b: string;
+  deltas?: Record<
+    string,
+    Estimate & {
+      p_value?: number | null;
+      direction?: "higher" | "lower" | "neither";
+    }
+  >;
+  quadrants?: Record<VerdictCell, number> | null;
+  mcnemar?: {
+    method: string;
+    p_value: number | null;
+    discordant: number;
+    note?: string | null;
+  } | null;
+  scatter?: [number, number, number][];
+  score_bins?: { edges: number[]; counts: number[][] } | null;
+  delta_histogram?: { edges: number[]; counts: number[] } | null;
+  score_reason?: string | null;
+  reason?: string | null;
 }
 export type XY = [number, number];
 export interface SweepPoint extends Confusion {
@@ -78,6 +106,13 @@ export interface TrendPeriod {
   average_precision: number | null;
 }
 export interface Overview {
+  comparisons?: PairedComparison[];
+  privacy?: { redacted: boolean; sample_cap?: number };
+  config?: {
+    default_pair?: [string, string] | null;
+    no_samples?: boolean;
+    max_sample_rows?: number;
+  };
   metadata?: DatasetMetadata | null;
   confusions?: Record<string, Confusion>;
   operating_points?: Record<string, Point>;

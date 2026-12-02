@@ -89,6 +89,11 @@ class MetricEstimate(Contract):
     denominator: NonNegativeCount | None = None
     interval: Interval | None = None
     reason: str | None = None
+    uncertainty_reason: str | None = None
+    requested_draws: NonNegativeCount | None = None
+    valid_draws: NonNegativeCount | None = None
+    seed: NonNegativeCount | None = None
+    p_value: Probability | None = None
 
     @model_validator(mode="after")
     def _explain_unavailable(self) -> Self:
@@ -165,11 +170,33 @@ class QuadrantCounts(TypedDict):
     only_b_right: NonNegativeCount
 
 
+class McNemar(Contract):
+    method: str
+    p_value: Probability
+    discordant: NonNegativeCount
+    note: str | None = None
+
+
+class ScoreBins(Contract):
+    edges: tuple[float, ...]
+    counts: tuple[tuple[int, ...], ...]
+
+
+class DeltaHistogram(Contract):
+    edges: tuple[float, ...]
+    counts: tuple[int, ...]
+
+
 class PairedComparison(Contract):
     model_a: str
     model_b: str
     quadrants: QuadrantCounts | None = None
     deltas: dict[str, MetricEstimate] = Field(default_factory=dict)
+    mcnemar: McNemar | None = None
+    scatter: tuple[tuple[float, float, int], ...] = ()
+    score_bins: ScoreBins | None = None
+    delta_histogram: DeltaHistogram | None = None
+    score_reason: str | None = None
     reason: str | None = None
 
 
@@ -236,6 +263,7 @@ class EvaluationReport(Contract):
     calibration: dict[str, dict[str, Calibration]] = Field(default_factory=dict)
     trends: dict[str, Trends] = Field(default_factory=dict)
     comparisons: tuple[PairedComparison, ...] = ()
+    comparison_reason: str | None = None
     slices: tuple[SliceResult, ...] = ()
     sample_rows: tuple[dict[str, JsonValue], ...] = ()
     privacy: SamplePrivacy
@@ -248,6 +276,11 @@ class EvaluationReport(Contract):
     def _enforce_privacy(self) -> Self:
         if (self.config.no_samples or self.privacy.redacted) and self.sample_rows:
             raise ValueError("redacted reports cannot contain sample rows")
+        if self.config.effective_sample_cap == 0 or self.privacy.redacted:
+            if any(pair.scatter for pair in self.comparisons):
+                raise ValueError(
+                    "redacted reports must use aggregate score bins, not scatter points"
+                )
         if len(self.sample_rows) > min(self.privacy.sample_cap, self.config.effective_sample_cap):
             raise ValueError("sample rows exceed the configured cap")
         return self

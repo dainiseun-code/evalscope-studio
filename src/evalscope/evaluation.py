@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import combinations
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -14,6 +15,12 @@ from .config import EvalConfig
 from .loader import AlignedDataset, load_dataset
 from .metrics.calibration import calibration
 from .metrics.classification import classify
+from .metrics.comparison import (
+    SINGLE_MODEL_REASON,
+    compare_pair,
+    reverse_comparison,
+    sample_indices,
+)
 from .metrics.thresholds import PreparedScores, decision_mask, default_point, prepare_scores, sweep
 from .metrics.trends import trends
 from .models import (
@@ -24,7 +31,6 @@ from .models import (
     OperatingPoint,
     PairedComparison,
     PathInput,
-    QuadrantCounts,
     SamplePrivacy,
 )
 
@@ -103,6 +109,7 @@ def evaluate(
     splitlint_report: PathInput | None = None,
     config: EvalConfig | None = None,
     operating_points: Mapping[str, OperatingPoint] | None = None,
+    inference: bool = True,
 ) -> EvaluationReport:
     """Evaluate ordered binary predictions without starting a server."""
     return analyze_dataset(
@@ -121,6 +128,7 @@ def evaluate(
         ),
         config=config,
         operating_points=operating_points,
+        inference=inference,
     )
 
 
@@ -129,19 +137,23 @@ def analyze_dataset(
     *,
     config: EvalConfig | None = None,
     operating_points: Mapping[str, OperatingPoint] | None = None,
+    inference: bool = True,
 ) -> EvaluationReport:
     """Compute a report from already validated, aligned observations."""
-    return analyze_context(prepare_context(dataset, config, operating_points))
+    return analyze_context(prepare_context(dataset, config, operating_points), inference=inference)
 
 
-def analyze_context(context: AnalysisContext) -> EvaluationReport:
+def analyze_context(context: AnalysisContext, *, inference: bool = True) -> EvaluationReport:
+    """Build a report; bootstrap inference is conditional on the existing operating points."""
+    from .metrics.bootstrap import bootstrap_metrics, summarize
+
     dataset, settings = context.dataset, context.config
     metadata = dataset.metadata
     y = dataset.y
     total = len(y)
     confusions: dict[str, ConfusionCounts] = {}
     leaderboard: dict[str, dict[str, MetricEstimate]] = {}
-    correctness: dict[str, bytes] = {}
+    correctness: dict[str, NDArray[np.bool_]] = {}
     curves: dict[str, Curves] = {}
     sweeps: dict[str, tuple[SweepPoint, ...]] = {}
     calibrations: dict[str, dict[str, Calibration]] = {}
@@ -182,7 +194,45 @@ def analyze_context(context: AnalysisContext) -> EvaluationReport:
             reason=uniform.reason,
         )
         trend_results[name] = trends(y, scores, pred, dataset.times, kind=kind)
-        correctness[name] = (y == pred).tobytes()
+        correctness[name] = y == pred
+
+    method = "stratified" if dataset.groups is None else "cluster"
+    draws = bootstrap_metrics(context) if inference else None
+    if draws is not None:
+        for name, estimates in leaderboard.items():
+            model_draws = draws[name]
+            for metric_id, estimate in estimates.items():
+                if (draw_series := model_draws.get(metric_id)) is not None:
+                    estimates[metric_id] = summarize(
+                        estimate,
+                        draw_series,
+                        level=settings.interval_level,
+                        rounds=settings.bootstrap_rounds,
+                        seed=settings.seed,
+                        method=method,
+                    )
+
+    pairs = list(combinations(sorted(metadata.model_names), 2))
+    if (active_pair := settings.default_pair) is not None:
+        pairs.remove((min(active_pair), max(active_pair)))
+        pairs.insert(0, active_pair)
+    cap = settings.effective_sample_cap
+    scatter_indices = sample_indices(total, cap, settings.seed)
+    repeated_clusters = dataset.groups is not None and int(np.max(dataset.groups)) + 1 < total
+    comparisons = tuple(
+        compare_pair(
+            context,
+            leaderboard,
+            correctness,
+            a,
+            b,
+            draws=draws,
+            method=method,
+            scatter_indices=scatter_indices,
+            clustered=repeated_clusters,
+        )
+        for a, b in pairs
+    )
 
     report = EvaluationReport(
         metadata=metadata,
@@ -194,56 +244,34 @@ def analyze_context(context: AnalysisContext) -> EvaluationReport:
         sweeps=sweeps,
         calibration=calibrations,
         trends=trend_results,
-        comparisons=(_build_comparison(correctness, *settings.default_pair),)
-        if settings.default_pair is not None
-        else (),
-        privacy=SamplePrivacy(population_total=total, sample_cap=0, redacted=True),
+        comparisons=comparisons,
+        comparison_reason=None if pairs else SINGLE_MODEL_REASON,
+        privacy=SamplePrivacy(population_total=total, sample_cap=cap, redacted=cap == 0),
     )
-    report._correctness = correctness
     report._context = context
     return report
 
 
-def _build_comparison(
-    correctness: Mapping[str, bytes], model_a: str, model_b: str
-) -> PairedComparison:
-    counts = [0, 0, 0, 0]
-    for a, b in zip(correctness[model_a], correctness[model_b], strict=True):
-        counts[2 * a + b] += 1
-    both_wrong, only_b, only_a, both_right = counts
-    total = sum(counts)
-    return PairedComparison(
-        model_a=model_a,
-        model_b=model_b,
-        quadrants=QuadrantCounts(
-            both_wrong=both_wrong,
-            only_b_right=only_b,
-            only_a_right=only_a,
-            both_right=both_right,
-        ),
-        deltas={
-            "accuracy": MetricEstimate(
-                metric_id="accuracy",
-                value=(only_b - only_a) / total,
-                unit="fraction",
-                direction="higher",
-                support=total,
-                denominator=total,
-            )
-        },
-    )
-
-
 def _compare(report: EvaluationReport, model_a: str, model_b: str) -> PairedComparison:
+    if report.metadata.model_names == (model_a,) and model_a == model_b:
+        return PairedComparison(
+            model_a=model_a, model_b=model_b, reason=report.comparison_reason or SINGLE_MODEL_REASON
+        )
     if model_a == model_b or any(
         title not in report.metadata.model_names for title in (model_a, model_b)
     ):
         raise ValueError("comparison requires two distinct declared models")
+    reversed_capture = None
     for captured in report.comparisons:
         if (captured.model_a, captured.model_b) == (model_a, model_b):
             return captured
-    if model_a in report._correctness and model_b in report._correctness:
-        return _build_comparison(report._correctness, model_a, model_b)
+        if report._context is not None and (captured.model_a, captured.model_b) == (
+            model_b,
+            model_a,
+        ):
+            reversed_capture = captured
+    if reversed_capture is not None:
+        return reverse_comparison(reversed_capture)
     return PairedComparison(
         model_a=model_a,
         model_b=model_b,
