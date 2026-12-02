@@ -178,13 +178,23 @@ function Finding({
           complement): {fmt(r.effective_slice_groups)} /{" "}
           {fmt(r.effective_complement_groups)}
         </p>
-        <pre>{JSON.stringify(r.predicate, null, 2)}</pre>
+        {r.predicate_redacted || !r.predicate ? (
+          <p>The predicate was redacted in this snapshot.</p>
+        ) : (
+          <pre>{JSON.stringify(r.predicate, null, 2)}</pre>
+        )}
       </details>
       <div className="finding-actions">
-        <button onClick={() => inspect(r, "verification")}>
+        <button
+          disabled={r.predicate_redacted || !r.predicate}
+          onClick={() => inspect(r, "verification")}
+        >
           Inspect verification members
         </button>
-        <button onClick={() => inspect(r, "all")}>
+        <button
+          disabled={r.predicate_redacted || !r.predicate}
+          onClick={() => inspect(r, "all")}
+        >
           Inspect all matching rows
         </button>
       </div>
@@ -203,6 +213,7 @@ export function SliceCards({
   const verified = run.results.filter((r) => r.status === "verified"),
     other = run.results.filter((r) => r.status !== "verified");
   const inspect = (r: SliceResult, scope: SliceInspection["scope"]) => {
+    if (!r.predicate || r.predicate_redacted) return;
     const s = {
       seed: run.seed,
       partition_id: run.partition_id,

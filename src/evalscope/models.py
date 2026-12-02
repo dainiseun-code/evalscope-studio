@@ -300,7 +300,8 @@ class SliceResult(Contract):
     lens: SliceLens
     partition_seed: NonNegativeCount
     partition_id: str
-    predicate: PredicateNode
+    predicate: PredicateNode | None
+    predicate_redacted: bool = False
     discovery_support: NonNegativeCount
     verification_support: NonNegativeCount
     baseline: MetricEstimate | None = None
@@ -364,6 +365,18 @@ class SnapshotState(Contract):
     sort_by: str | None = None
     descending: bool = False
     retuned: bool = False
+    calibration_strategy: Literal["uniform", "quantile"] = "uniform"
+    calibration_bins: NonNegativeCount = 10
+    period: Literal["auto", "day", "week", "month"] = "auto"
+
+
+class CapturedCohort(Contract):
+    filters: tuple[RowFilter | RedactedFilter, ...]
+    total: NonNegativeCount
+    sample_indices: tuple[NonNegativeCount, ...] = ()
+    distributions: tuple[dict[str, JsonValue], ...] = ()
+    polars_code: str | None = None
+    pandas_code: str | None = None
 
 
 class EvaluationReport(Contract):
@@ -384,6 +397,7 @@ class EvaluationReport(Contract):
     sample_rows: tuple[dict[str, JsonValue], ...] = ()
     privacy: SamplePrivacy
     captured_state: SnapshotState | None = None
+    cohorts: tuple[CapturedCohort, ...] = ()
 
     # Correctness bits provide on-demand ordered comparisons but are never public.
     _correctness: dict[str, bytes] = PrivateAttr(default_factory=dict)
@@ -400,6 +414,10 @@ class EvaluationReport(Contract):
                 )
         if len(self.sample_rows) > min(self.privacy.sample_cap, self.config.effective_sample_cap):
             raise ValueError("sample rows exceed the configured cap")
+        if any(
+            i >= len(self.sample_rows) for cohort in self.cohorts for i in cohort.sample_indices
+        ):
+            raise ValueError("captured cohort references a missing sample")
         return self
 
     def __getstate__(self) -> dict[str, object]:
@@ -414,17 +432,17 @@ class EvaluationReport(Contract):
         return _compare(self, model_a, model_b)
 
     def to_markdown(self) -> str:
-        from .evaluation import _to_markdown
+        from .export.markdown import render_markdown
 
-        return _to_markdown(self)
+        return render_markdown(self)
 
     def to_json(self, path: PathInput) -> None:
-        from .vertical import write_atomic
+        from .export.snapshot import write_atomic
 
         write_atomic(Path(path), self.model_dump_json(indent=2) + "\n")
 
     def to_html(self, path: PathInput) -> None:
-        from .vertical import write_html
+        from .export.snapshot import write_html
 
         write_html(self, Path(path))
 
@@ -433,4 +451,10 @@ class EvalSnapshot(Contract):
     schema_version: SchemaVersion = "1.0"
     report: EvaluationReport
     state: SnapshotState | None = None
-    permitted_interactions: tuple[Literal["select_model", "select_pair"], ...] = ("select_model",)
+    markdown: str = ""
+    permitted_interactions: tuple[
+        Literal[
+            "select_model", "select_pair", "preview_grid", "inspect_samples", "export_summaries"
+        ],
+        ...,
+    ] = ("select_model", "select_pair", "preview_grid", "inspect_samples", "export_summaries")

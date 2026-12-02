@@ -21,9 +21,10 @@ export type Predicate = {
   impute?: number | null;
 };
 export interface SliceResult {
+  predicate_redacted?: boolean;
   label: string;
   sources?: string[];
-  predicate: Predicate;
+  predicate: Predicate | null;
   status: "verified" | "exploratory" | "unavailable";
   reasons?: string[];
   discovery_support: number;

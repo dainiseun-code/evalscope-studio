@@ -388,6 +388,7 @@ export function ComparisonView({
                           )}
                           {d.valid_draws != null && (
                             <small>
+                              {" "}
                               {fmt(d.valid_draws)} of {fmt(d.requested_draws)}{" "}
                               valid draws
                             </small>

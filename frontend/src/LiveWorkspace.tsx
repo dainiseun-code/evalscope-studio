@@ -265,6 +265,9 @@ export function LiveWorkspace({
           ...context,
           filters: chips.map((c) => c.filter),
           active_view: view,
+          strategy,
+          bins,
+          period,
           ...sortState,
         }}
       />

@@ -12,7 +12,7 @@ createRoot(document.getElementById("root")!).render(
   <Studio
     source={source}
     renderSetup={setup}
-    renderLive={(initial, reload, openSetup) => (
+    renderWorkspace={(initial, reload, openSetup) => (
       <LiveWorkspace
         key={source.version}
         initial={initial}

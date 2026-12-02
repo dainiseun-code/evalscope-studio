@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { downloadBlob } from "../fileActions";
+export { copyText } from "../fileActions";
 import type { Chip, LiveActions, RequestBody, Routes } from "../api/liveTypes";
 export function replaceChip(chips: Chip[], id: string, chip?: Chip) {
   return [...chips.filter((c) => c.id !== id), ...(chip ? [chip] : [])];
@@ -45,35 +47,5 @@ export async function saveFile(
   body: RequestBody,
 ) {
   const { blob, filename } = await api.download(route, body);
-  const href = URL.createObjectURL(blob),
-    anchor = document.createElement("a");
-  anchor.href = href;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(href), 1000);
-}
-export async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    /* fallback */
-  }
-  const prev = document.activeElement,
-    area = document.createElement("textarea");
-  area.value = text;
-  area.style.position = "fixed";
-  area.style.opacity = "0";
-  document.body.append(area);
-  area.select();
-  try {
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  } finally {
-    area.remove();
-    if (prev instanceof HTMLElement) prev.focus();
-  }
+  downloadBlob(blob, filename);
 }

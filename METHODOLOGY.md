@@ -156,6 +156,26 @@ client cannot access the original evaluation frame. Raw HTML bytes are the
 on-disk size; gzip bytes are a separate measure of compressibility, not the
 size of the file a colleague opens.
 
+Each example is stored at most once in a single bounded row pool. Cohort
+references point **into that pool**, not into a private table on disk. An
+exact population count comes from a captured aggregate. An uncaptured chip
+combination can be searched over the embedded pool but its population count
+is unknown. In particular zero matching samples does not imply zero matching
+records. Offline grid previews do not rerun bootstrap, refit a threshold or
+discover a new slice. Paired intervals and holdout results belong to their
+captured operating points.
+
+`--no-samples` (or a zero cap) removes the row pool and individual score
+points from HTML **and** JSON. If a filter literal is withheld, the capture
+still describes the original selected cohort. This is sample redaction, not
+a guarantee of anonymity: aggregate counts and scores, the model and column
+names, dataset name, and supported subgroup findings are meant to be shared.
+Review those before distributing a sensitive report.
+
 The E1 production build, before chart modules or report data, measured
 **227,923 bytes raw and 71,523 bytes gzip** for the standalone template.
-Snapshot comparisons in this document use gzip level 6.
+At the E7 gate, the production template with charts, table support and a
+lossless JSON reader measured **848,102 bytes raw and 277,086 bytes gzip**.
+Snapshot comparisons in this document use gzip level 6. The JSON reader
+preserves distinct 64-bit integer IDs even when they are too large to display
+as JavaScript `Number` values without rounding.

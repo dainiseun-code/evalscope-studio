@@ -11,11 +11,11 @@ import "./style.css";
 export function Studio({
   source,
   renderSetup,
-  renderLive,
+  renderWorkspace,
 }: {
   source: StudioDataSource;
   renderSetup?: (reload: () => void) => ReactNode;
-  renderLive?: (
+  renderWorkspace?: (
     report: Overview,
     reload: () => void,
     openSetup: () => void,
@@ -97,8 +97,8 @@ export function Studio({
                 : "No evaluation is embedded in this file. Open a snapshot exported from an evaluated dataset."}
             </p>
           </>
-        ) : renderLive ? (
-          renderLive(data, reload, () => setReplacing(true))
+        ) : renderWorkspace ? (
+          renderWorkspace(data, reload, () => setReplacing(true))
         ) : (
           <>
             <h1>{data.metadata?.display_name || "Evaluation overview"}</h1>

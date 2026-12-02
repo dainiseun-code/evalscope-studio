@@ -108,6 +108,9 @@ export interface TrendPeriod {
   average_precision: number | null;
 }
 export interface Overview {
+  captured_state?: import("./snapshotTypes").SnapshotState | null;
+  cohorts?: import("./snapshotTypes").CapturedCohort[];
+  sample_rows?: Record<string, unknown>[];
   slice_runs?: import("./slices").SliceRun[];
   comparisons?: PairedComparison[];
   privacy?: { redacted: boolean; sample_cap?: number };

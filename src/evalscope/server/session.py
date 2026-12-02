@@ -18,7 +18,7 @@ from ..config import EvalConfig
 from ..evaluation import AnalysisContext, prepare_context
 from ..loader import AlignedDataset
 from ..metrics.thresholds import prepare_scores
-from ..models import OperatingPoint
+from ..models import OperatingPoint, SliceRun
 
 T = TypeVar("T")
 
@@ -63,6 +63,8 @@ class LoadedDataset:
         self._bytes = 0
         self._cache: OrderedDict[tuple[str, Hashable], tuple[object, int]] = OrderedDict()
         self._pending: dict[tuple[str, Hashable], Future[object]] = {}
+        self._runs: OrderedDict[tuple[Hashable, Hashable], tuple[SliceRun, int]] = OrderedDict()
+        self._run_bytes = 0
         self._lock = threading.Lock()
         self._rankings = {
             m.name: prepare_scores(dataset.y, dataset.scores[m.name], dataset.ordinals)
@@ -115,6 +117,32 @@ class LoadedDataset:
             key,
             lambda: prepare_context(self.dataset, cfg, points, prepared=self._rankings),
         )
+
+    @staticmethod
+    def _capture_signature(context: AnalysisContext, retuned: bool) -> Hashable:
+        settings = context.config.model_dump_json(
+            exclude={"default_pair", "active_model", "slice_lens", "max_sample_rows", "no_samples"}
+        )
+        points = tuple((k, p.model_dump_json()) for k, p in sorted(context.points.items()))
+        return settings, points, retuned
+
+    def remember_run(self, context: AnalysisContext, run: SliceRun, retuned: bool) -> None:
+        key = self._capture_signature(context, retuned), (run.model, run.lens, run.pair)
+        with self._lock:
+            if key in self._runs:
+                self._runs.move_to_end(key)
+                return
+            size = _cost(run, set())
+            self._runs[key] = (run, size)
+            self._run_bytes += size
+            while self._runs and (self._run_bytes > self._max_bytes // 4 or len(self._runs) > 256):
+                _, (_, dropped) = self._runs.popitem(last=False)
+                self._run_bytes -= dropped
+
+    def saved_runs(self, context: AnalysisContext, retuned: bool) -> tuple[SliceRun, ...]:
+        sig = self._capture_signature(context, retuned)
+        with self._lock:
+            return tuple(run for (k, _), (run, _) in self._runs.items() if k == sig)
 
 
 class DatasetSession:

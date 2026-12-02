@@ -178,6 +178,8 @@ class RowsExportRequest(RowsRequest):
 
 
 class SnapshotRequest(RowSelection):
+    strategy: Literal["uniform", "quantile"] = "uniform"
+    period: Literal["auto", "day", "week", "month"] = "auto"
     format: SnapshotFormat = "html"
     max_sample_rows: Annotated[int, Field(ge=0, le=10_000)] | None = Field(
         default=None, validation_alias=AliasChoices("max_sample_rows", "sample_cap")

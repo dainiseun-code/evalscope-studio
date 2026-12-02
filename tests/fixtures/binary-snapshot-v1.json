@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0",
+  "report": {
+    "schema_version": "1.0",
+    "metadata": {
+      "display_name": "Saved decisions",
+      "row_count": 2,
+      "feature_count": 0,
+      "columns": [
+        {"name": "truth", "dtype": "Int64", "roles": ["truth"]},
+        {"name": "flag", "dtype": "Boolean", "roles": ["prediction"]}
+      ],
+      "y_true": "truth",
+      "pos_label": 1,
+      "label_mapping": {"positive": 1, "negative": 0},
+      "model_names": ["Policy"],
+      "models": [{"name": "Policy", "column": "flag", "kind": "hard"}]
+    },
+    "operating_points": {
+      "Policy": {"model": "Policy", "method": "hard_label", "decision_rule": "identity"}
+    },
+    "leaderboard": {
+      "Policy": {
+        "accuracy": {"metric_id": "accuracy", "value": 0.5, "unit": "fraction", "direction": "higher", "support": 2, "denominator": 2},
+        "roc_auc": {"metric_id": "roc_auc", "value": null, "unit": "fraction", "direction": "higher", "support": 2, "reason": "Hard predictions only — probability required."}
+      }
+    },
+    "confusions": {"Policy": {"TP": 0, "FP": 0, "FN": 1, "TN": 1}},
+    "privacy": {"population_total": 2, "sample_cap": 0, "redacted": true}
+  },
+  "state": {"active_model": "Policy", "active_view": "overview"},
+  "permitted_interactions": ["select_model"]
+}

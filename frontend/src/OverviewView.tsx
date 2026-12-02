@@ -109,10 +109,23 @@ export function ModelPoint({
                 ? `Score at least ${preview.threshold}`
                 : `Captured decision; nearest grid threshold ${grid[closest].threshold}`
             }
-            min={0}
-            max={grid.length - 1}
-            value={index ?? closest}
-            onChange={(e) => setIndex(Number(e.target.value))}
+            min={grid[0].threshold}
+            max={grid[grid.length - 1].threshold}
+            step={grid.length > 1 ? grid[1].threshold - grid[0].threshold : 1}
+            value={(preview ?? grid[closest]).threshold}
+            onChange={(e) => {
+              const value = Number(e.target.value);
+              setIndex(
+                grid.reduce(
+                  (best, p, i) =>
+                    Math.abs(p.threshold - value) <
+                    Math.abs(grid[best].threshold - value)
+                      ? i
+                      : best,
+                  0,
+                ),
+              );
+            }}
           />
         </div>
       ) : (
@@ -129,6 +142,7 @@ export function ModelPoint({
             intervals stay at the captured point.
           </p>
           <PreviewMetrics counts={preview} point={point} />
+          <p>Row filters remain tied to the captured operating point.</p>
         </div>
       )}
       <ConfusionMatrix
@@ -136,8 +150,8 @@ export function ModelPoint({
         model={model}
         counts={preview ?? counts}
         showModel={false}
-        selected={selected}
-        onSelect={onCell}
+        selected={preview ? undefined : selected}
+        onSelect={preview ? undefined : onCell}
       />
       {grid.length > 0 && (
         <PopulationChart

@@ -4,16 +4,15 @@ from collections.abc import Sequence
 
 from ..config import SliceLens
 from ..evaluation import AnalysisContext, analyze_context, prepare_context
+from ..export.projection import project
+from ..export.snapshot import render_html
+from ..metrics.trends import trends
 from ..models import (
-    ConfusionFilter,
-    DisagreementFilter,
     EvaluationReport,
-    RedactedFilter,
     RowFilter,
+    SliceRun,
     SnapshotState,
 )
-from ..vertical import render_html
-from .explorer import query_rows
 
 
 def capture_report(
@@ -27,6 +26,9 @@ def capture_report(
     retuned: bool = False,
     sort_by: str | None = None,
     descending: bool = False,
+    strategy: str = "uniform",
+    period: str = "auto",
+    previous_runs: Sequence[SliceRun] = (),
 ) -> EvaluationReport:
     settings = context.config
     cfg = settings.model_copy(
@@ -38,21 +40,32 @@ def capture_report(
     )
     ctx = prepare_context(context.dataset, cfg, context.points, prepared=context.prepared)
     report = analyze_context(ctx, retuned=retuned)
-    cohort = query_rows(
-        ctx,
-        filters,
-        model=cfg.active_model,
-        pair=cfg.default_pair,
-        sort_by=sort_by,
-        descending=descending,
-        page_size=1,
+    captured = {(r.model, r.lens, r.pair): r for r in report.slice_runs}
+    for prior in previous_runs:
+        captured.setdefault((prior.model, prior.lens, prior.pair), prior)
+    saved = tuple(captured.values())
+    report = report.model_copy(
+        update={
+            "slice_runs": saved,
+            "slices": tuple(result for run in saved for result in run.results),
+        }
     )
-    share: list[RowFilter | RedactedFilter] = [
-        item
-        if cfg.effective_sample_cap or isinstance(item, (ConfusionFilter, DisagreementFilter))
-        else RedactedFilter()
-        for item in filters
-    ]
+    if period != "auto":
+        report = report.model_copy(
+            update={
+                "trends": {
+                    m.name: trends(
+                        ctx.dataset.y,
+                        ctx.dataset.scores[m.name],
+                        ctx.masks[m.name],
+                        ctx.dataset.times,
+                        kind=m.kind,
+                        period=period,
+                    )
+                    for m in ctx.dataset.metadata.models
+                }
+            }
+        )
     state = SnapshotState.model_validate(
         {
             "active_model": cfg.active_model,
@@ -60,14 +73,16 @@ def capture_report(
             "lens": cfg.slice_lens,
             "active_view": active_view,
             "operating_points": ctx.points,
-            "filters": tuple(share),
-            "matched": cohort.total,
+            "filters": tuple(filters),
             "sort_by": sort_by,
             "descending": descending,
             "retuned": retuned,
+            "calibration_strategy": strategy,
+            "calibration_bins": cfg.calibration_bins,
+            "period": period,
         }
     )
-    return report.model_copy(update={"captured_state": state})
+    return project(report, ctx, filters=filters, state=state)
 
 
 def capture(
@@ -82,6 +97,9 @@ def capture(
     fmt: str = "html",
     sort_by: str | None = None,
     descending: bool = False,
+    strategy: str = "uniform",
+    period: str = "auto",
+    previous_runs: Sequence[SliceRun] = (),
 ) -> str:
     report = capture_report(
         context,
@@ -93,6 +111,9 @@ def capture(
         retuned=retuned,
         sort_by=sort_by,
         descending=descending,
+        strategy=strategy,
+        period=period,
+        previous_runs=previous_runs,
     )
     if fmt == "html":
         return render_html(report)

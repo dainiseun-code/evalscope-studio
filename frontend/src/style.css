@@ -505,6 +505,18 @@ button:focus-visible {
 .chipbar span {
   color: var(--muted);
 }
+.chipbar .chip-label {
+  display: inline;
+  font: inherit;
+  color: inherit;
+}
+.view-stack > div {
+  min-width: 0;
+}
+.table-scroll .records {
+  width: max-content;
+  min-width: 100%;
+}
 .op-controls,
 .explorer,
 .report-export {

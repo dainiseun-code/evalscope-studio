@@ -107,6 +107,7 @@ def evaluate(
     time_col: str | None = None,
     exclude_cols: Sequence[str] = (),
     pos_label: Label | None = None,
+    display_name: str | None = None,
     splitlint_report: PathInput | None = None,
     config: EvalConfig | None = None,
     operating_points: Mapping[str, OperatingPoint] | None = None,
@@ -114,7 +115,9 @@ def evaluate(
     include_slices: bool = True,
 ) -> EvaluationReport:
     """Evaluate ordered binary predictions without starting a server."""
-    return analyze_dataset(
+    from .export.projection import project
+
+    report = analyze_dataset(
         load_dataset(
             data,
             y_true=y_true,
@@ -126,6 +129,7 @@ def evaluate(
             time_col=time_col,
             exclude_cols=exclude_cols,
             pos_label=pos_label,
+            display_name=display_name,
             splitlint_report=splitlint_report,
         ),
         config=config,
@@ -133,6 +137,12 @@ def evaluate(
         inference=inference,
         include_slices=include_slices,
     )
+    assert report._context is not None
+    portable = project(report, report._context)
+    # The live Python result can still answer oriented follow-ups. PrivateAttr is
+    # excluded from both serializers and explicitly removed when pickled.
+    portable._context = report._context
+    return portable
 
 
 def analyze_dataset(
@@ -306,27 +316,6 @@ def _compare(report: EvaluationReport, model_a: str, model_b: str) -> PairedComp
         model_b=model_b,
         reason="This ordered comparison was not captured; original evaluation data is required.",
     )
-
-
-def _to_markdown(report: EvaluationReport) -> str:
-    lines = [
-        "# Evaluation report",
-        "",
-        f"Rows: {report.metadata.row_count}",
-        "",
-        "| Model | Accuracy | TP | FP | FN | TN |",
-        "| --- | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for name in report.metadata.model_names:
-        escaped = name.replace("\\", "\\\\").replace("|", r"\|").replace("<", "&lt;")
-        escaped = " ".join(escaped.splitlines())
-        counts = report.confusions[name]
-        accuracy = report.leaderboard[name]["accuracy"].value
-        lines.append(
-            f"| {escaped} | {accuracy:.4g} | {counts['TP']} | {counts['FP']} "
-            f"| {counts['FN']} | {counts['TN']} |"
-        )
-    return "\n".join([*lines, "", report.metadata.provenance_note, ""])
 
 
 def launch(

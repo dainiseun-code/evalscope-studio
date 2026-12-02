@@ -345,13 +345,16 @@ def _report(
     include_slices: bool = True,
     retuned: bool = False,
 ) -> EvaluationReport:
-    return view.cached(
+    report = view.cached(
         "overview",
         (_key(context), inference, include_slices, retuned and include_slices),
         lambda: analyze_context(
             context, inference=inference, include_slices=include_slices, retuned=retuned
         ),
     )
+    for item in report.slice_runs:
+        view.remember_run(context, item, retuned)
+    return report
 
 
 def _slice(
@@ -369,7 +372,9 @@ def _slice(
         )
         return run_slices(context, lens=lens, assignment=assignment, retuned=retuned)
 
-    return view.cached("slices", (_key(context), lens, retuned), run)
+    result = view.cached("slices", (_key(context), lens, retuned), run)
+    view.remember_run(context, result, retuned)
+    return result
 
 
 @router.post("/overview")
@@ -601,9 +606,19 @@ async def export_snapshot(request: Request, body: SnapshotRequest) -> Response:
 
     def work(view: LoadedDataset) -> str:
         context = _context(view, body, privacy=body)
+        runs = view.saved_runs(context, body.retuned)
         return view.cached(
             "snapshot",
-            (_key(context), _selection_key(body), body.active_view, fmt, body.retuned),
+            (
+                _key(context),
+                _selection_key(body),
+                body.active_view,
+                fmt,
+                body.retuned,
+                body.strategy,
+                body.period,
+                tuple((r.model, r.lens, r.pair) for r in runs),
+            ),
             lambda: capture.capture(
                 context,
                 filters=body.filters,
@@ -615,6 +630,9 @@ async def export_snapshot(request: Request, body: SnapshotRequest) -> Response:
                 fmt=fmt,
                 sort_by=body.sort_by,
                 descending=body.descending,
+                strategy=body.strategy,
+                period=body.period,
+                previous_runs=runs,
             ),
         )
 
