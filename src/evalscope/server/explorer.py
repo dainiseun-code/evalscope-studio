@@ -17,8 +17,20 @@ from pydantic import JsonValue
 
 from ..config import Contract
 from ..evaluation import AnalysisContext
-from ..models import ConfusionFilter, DecisionFilter, DisagreementFilter, RowFilter
-from .filters import compile_filters, decision_plan, prediction_columns, truth_plan
+from ..models import (
+    ConfusionFilter,
+    DecisionFilter,
+    DisagreementFilter,
+    MulticlassConfusionFilter,
+    RowFilter,
+)
+from .filters import (
+    compile_filters,
+    decision_plan,
+    multiclass_score_columns,
+    prediction_columns,
+    truth_plan,
+)
 
 
 class DistributionBin(Contract):
@@ -186,7 +198,7 @@ def _sort_model(
             raise ValueError(f"unknown model {model!r}")
         return model
     for chip in reversed(filters):
-        if isinstance(chip, (ConfusionFilter, DecisionFilter)):
+        if isinstance(chip, (ConfusionFilter, DecisionFilter, MulticlassConfusionFilter)):
             return chip.model
         if isinstance(chip, DisagreementFilter):
             if chip.quadrant == "only_a_right":
@@ -207,6 +219,8 @@ def _normalize(filters: Sequence[RowFilter]) -> tuple[RowFilter, ...]:
         matrix: tuple[str, ...] | None = None
         if isinstance(f, ConfusionFilter):
             matrix = ("confusion", f.model)
+        if isinstance(f, MulticlassConfusionFilter):
+            matrix = ("multiclass_confusion", f.model)
         if isinstance(f, DecisionFilter):
             matrix = ("decision", f.model)
         if isinstance(f, DisagreementFilter):
@@ -249,9 +263,21 @@ def _select(
     meta = context.dataset.metadata
     frame = context.dataset.frame
     columns = prediction_columns(context)
+    mc_columns = multiclass_score_columns(context)
     for name, column in columns.items():
         if context.dataset.model_schemas[name] is not context.dataset.base_schema:
-            frame = frame.with_columns(pl.Series(column, context.dataset.scores[name]))
+            if meta.task == "multiclass":
+                probs = context.dataset.probs.get(name)
+                if probs is not None:
+                    for col_idx, col_name in enumerate(mc_columns[name]):
+                        frame = frame.with_columns(pl.Series(col_name, probs[:, col_idx]))
+                else:
+                    pred_labels = [
+                        meta.class_labels[int(k)] for k in context.dataset.pred_int[name]
+                    ]
+                    frame = frame.with_columns(pl.Series(mc_columns[name][0], pred_labels))
+            else:
+                frame = frame.with_columns(pl.Series(column, context.dataset.scores[name]))
     filters = _normalize(filters)
     active = _sort_model(context, filters, model, pair)
     plan = compile_filters(context, filters)
@@ -346,6 +372,67 @@ def _select(
             ]
             pc.extend(lines)
             dc.extend(lines)
+        elif spec.kind == "multiclass_prob":
+            probs_arr = context.dataset.probs[active]
+            y_int = context.dataset.y_int
+            pred_int = context.dataset.pred_int[active]
+            assert y_int is not None
+            err = pred_int[idx] != y_int[idx]
+            p_true = probs_arr[idx, y_int[idx]]
+            key = np.where(err, 1.0 - p_true, -1.0)
+            idx = idx[np.argsort(-key, kind="stable")]
+            label_map = {lbl: c_idx for c_idx, lbl in enumerate(meta.class_labels)}
+            cols = mc_columns[active]
+            cols_repr = repr(list(cols))
+            pc.extend(
+                [
+                    f"# Errors first for {active!r}: 1 - P(y_true) on misclassified rows.",
+                    f"_es_lmap = {label_map!r}",
+                    f"_y_i = np.array([_es_lmap[v] for v in df[{meta.y_true!r}].to_list()], "
+                    "dtype=np.int64)[_ix]",
+                    f"_probs = df.select({cols_repr}).to_numpy().astype(float)[_ix]",
+                    "_pred_i = np.argmax(_probs, axis=1)",
+                    "_key = np.where("
+                    "_pred_i != _y_i, 1.0 - _probs[np.arange(len(_ix)), _y_i], -1.0)",
+                    "_ix = _ix[np.argsort(-_key, kind='stable')]",
+                ]
+            )
+            dc.extend(
+                [
+                    f"# Errors first for {active!r}: 1 - P(y_true) on misclassified rows.",
+                    f"_es_lmap = {label_map!r}",
+                    f"_y_i = np.array([_es_lmap[v] for v in df[{meta.y_true!r}].tolist()], "
+                    "dtype=np.int64)[_ix]",
+                    f"_probs = df[{cols_repr}].to_numpy(dtype=float)[_ix]",
+                    "_pred_i = np.argmax(_probs, axis=1)",
+                    "_key = np.where("
+                    "_pred_i != _y_i, 1.0 - _probs[np.arange(len(_ix)), _y_i], -1.0)",
+                    "_ix = _ix[np.argsort(-_key, kind='stable')]",
+                ]
+            )
+        elif spec.kind == "multiclass_hard":
+            y_int = context.dataset.y_int
+            pred_int = context.dataset.pred_int[active]
+            assert y_int is not None
+            err = (pred_int[idx] != y_int[idx]).astype(np.int64)
+            idx = idx[np.argsort(-err, kind="stable")]
+            col_h = mc_columns[active][0]
+            pc.extend(
+                [
+                    f"# Misclassified rows first for {active!r}.",
+                    f"_err = (df[{col_h!r}].to_numpy()[_ix] != "
+                    f"df[{meta.y_true!r}].to_numpy()[_ix]).astype(int)",
+                    "_ix = _ix[np.argsort(-_err, kind='stable')]",
+                ]
+            )
+            dc.extend(
+                [
+                    f"# Misclassified rows first for {active!r}.",
+                    f"_err = (df[{col_h!r}].to_numpy()[_ix] != "
+                    f"df[{meta.y_true!r}].to_numpy()[_ix]).astype(int)",
+                    "_ix = _ix[np.argsort(-_err, kind='stable')]",
+                ]
+            )
         elif spec.kind == "prob":
             p = context.dataset.scores[active][idx]
             y = context.dataset.y[idx]

@@ -10,7 +10,7 @@ import polars as pl
 from numpy.typing import NDArray
 
 from ..config import SliceLens
-from ..models import Interval, MetricEstimate, SliceResult, SliceRun
+from ..models import Interval, Label, MetricEstimate, SliceResult, SliceRun
 from ..predicates import predicate_expr
 from .classification import HARD_REASON, LOG_EPSILON
 from .slice_discovery import Candidate, Partition, discover, partition
@@ -20,8 +20,13 @@ if TYPE_CHECKING:
     from ..evaluation import AnalysisContext
 
 _ALL_ROWS_LENSES = frozenset(("overall_error", "brier", "log_loss", "model_b_regression"))
-_LOSS_LENSES = frozenset(("brier", "log_loss", "abs_error", "sq_error", "signed_residual"))
+_BINARY_BADNESS_LENSES = frozenset(
+    ("overall_error", "fnr", "fpr", "model_b_regression", "class_error")
+)
 _REGRESSION_LENSES = frozenset(("abs_error", "sq_error", "signed_residual", "model_b_regression"))
+_MULTICLASS_LENSES = frozenset(
+    ("overall_error", "brier", "log_loss", "model_b_regression", "class_error")
+)
 
 
 @dataclass(frozen=True)
@@ -32,6 +37,18 @@ class _Lens:
     eligible: NDArray[np.bool_]
     badness: NDArray[np.float64] | None
     reason: str | None = None
+    target_class: Label | None = None
+
+
+def _resolve_target_class(
+    class_labels: tuple[Label, ...], requested: Label | None
+) -> tuple[int, Label]:
+    if requested is None:
+        return 0, class_labels[0]
+    for idx, label in enumerate(class_labels):
+        if label == requested and type(label) is type(requested):
+            return idx, label
+    raise ValueError(f"Unknown target_class {requested!r}; expected one of {class_labels!r}")
 
 
 def _lens_population(
@@ -39,6 +56,7 @@ def _lens_population(
     model: str | None,
     lens: SliceLens | None,
     pair: tuple[str, str] | None,
+    target_class: Label | None = None,
 ) -> _Lens:
     selected = model if model is not None else context.config.active_model
     if selected is None:
@@ -89,6 +107,66 @@ def _lens_population(
         return _Lens(selected, lens, None, eligible, badness)
 
     y = context.dataset.y
+    if task == "multiclass":
+        y_int = context.dataset.y_int
+        assert y_int is not None
+        eligible = np.ones(len(y_int), dtype=np.bool_)
+        if lens not in _MULTICLASS_LENSES:
+            return _Lens(
+                selected,
+                lens,
+                None,
+                eligible,
+                None,
+                f"Slice lens {lens!r} is not applicable to multiclass.",
+            )
+        if lens == "model_b_regression":
+            pair = pair if pair is not None else context.config.default_pair
+            if pair is None:
+                return _Lens(
+                    selected,
+                    lens,
+                    None,
+                    eligible,
+                    None,
+                    "Model B regression requires two models in an ordered pair.",
+                )
+            a, b = pair
+            if a == b or a not in context.points or b not in context.points:
+                raise ValueError("Model B regression requires two distinct declared models")
+            only_a_right = (context.dataset.pred_int[a] == y_int) & (
+                context.dataset.pred_int[b] != y_int
+            )
+            return _Lens(b, lens, pair, eligible, only_a_right.astype(np.float64))
+        if lens in ("brier", "log_loss"):
+            probs = context.dataset.probs.get(selected)
+            if probs is None:
+                return _Lens(
+                    selected,
+                    lens,
+                    None,
+                    eligible,
+                    None,
+                    "Hard predictions only — per-class probabilities required.",
+                )
+            row_idx = np.arange(len(y_int))
+            if lens == "brier":
+                badness = np.sum(probs**2, axis=1) + 1.0 - 2.0 * probs[row_idx, y_int]
+            else:
+                clipped = np.clip(probs[row_idx, y_int], LOG_EPSILON, 1.0 - LOG_EPSILON)
+                badness = -np.log(clipped)
+            return _Lens(selected, lens, None, eligible, badness)
+        if lens == "class_error":
+            requested = target_class if target_class is not None else context.config.target_class
+            cls_idx, cls_label = _resolve_target_class(
+                context.dataset.metadata.class_labels, requested
+            )
+            eligible_cls = y_int == cls_idx
+            errors_cls = (context.dataset.pred_int[selected] != y_int).astype(np.float64)
+            return _Lens(selected, lens, None, eligible_cls, errors_cls, target_class=cls_label)
+        errors_mc = (context.dataset.pred_int[selected] != y_int).astype(np.float64)
+        return _Lens(selected, lens, None, eligible, errors_mc)
+
     if lens in _ALL_ROWS_LENSES:
         eligible = np.ones(len(y), dtype=np.bool_)
     elif lens == "fnr":
@@ -122,7 +200,7 @@ def _lens_population(
         only_a_right = (context.masks[a] == y) & (context.masks[b] != y)
         return _Lens(b, lens, pair, eligible, only_a_right.astype(np.float64))
 
-    if lens in _LOSS_LENSES:
+    if lens in ("brier", "log_loss"):
         if context.points[selected].method == "hard_label":
             return _Lens(selected, lens, None, eligible, None, HARD_REASON)
         scores = context.dataset.scores[selected]
@@ -249,17 +327,20 @@ def run_slices(
     model: str | None = None,
     lens: SliceLens | None = None,
     pair: tuple[str, str] | None = None,
+    target_class: Label | None = None,
     assignment: Partition | None = None,
     retuned: bool = False,
 ) -> SliceRun:
     """Discover and verify one declared lens at the existing operating point(s)."""
     dataset, settings = context.dataset, context.config
     task = dataset.metadata.task
-    question = _lens_population(context, model, lens, pair)
+    question = _lens_population(context, model, lens, pair, target_class=target_class)
     y_target = dataset.target_values
     y, groups, obs_w = dataset.y, dataset.groups, dataset.weights
+    truth_split = y_target if task == "regression" else dataset.y_int if task == "multiclass" else y
+    assert truth_split is not None
     assignment = (
-        partition(y_target if task == "regression" else y, groups, settings.seed, task=task)
+        partition(truth_split, groups, settings.seed, task=task)
         if assignment is None
         else assignment
     )
@@ -309,7 +390,11 @@ def run_slices(
     results: tuple[SliceResult, ...] = ()
     reason = question.reason or assignment.reason
     badness = question.badness
-    lens_rows = {"fnr": "truth-positive", "fpr": "truth-negative"}.get(question.lens, "eligible")
+    lens_rows = {
+        "fnr": "truth-positive",
+        "fpr": "truth-negative",
+        "class_error": f"class-{question.target_class!r}",
+    }.get(question.lens, "eligible")
     if reason is None and not dn * vn:
         reason = "Discovery and Verification must both be nonempty."
     if reason is None and den < settings.min_slice_support:
@@ -319,7 +404,7 @@ def run_slices(
         )
     if reason is None and not dataset.features:
         reason = "No eligible feature columns are available for Discovery."
-    is_binary_lens = (question.lens not in _LOSS_LENSES) and (task == "binary")
+    is_binary_lens = (question.lens in _BINARY_BADNESS_LENSES) and (task != "regression")
     if reason is None and badness is not None:
         if ven == 0:
             reason = f"Verification has no {lens_rows} rows for this lens."
@@ -402,6 +487,7 @@ def run_slices(
         model=question.model,
         lens=question.lens,
         pair=question.pair,
+        target_class=question.target_class,
         partition_id=assignment.identity,
         seed=settings.seed,
         discovery_rows=dn,

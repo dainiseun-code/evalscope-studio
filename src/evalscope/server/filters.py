@@ -16,6 +16,8 @@ from ..models import (
     DecisionFilter,
     DisagreementFilter,
     FeatureFilter,
+    Label,
+    MulticlassConfusionFilter,
     PredicateCondition,
     PredicateNode,
     RowFilter,
@@ -114,6 +116,31 @@ def prediction_columns(context: AnalysisContext) -> dict[str, str]:
     return result
 
 
+def multiclass_score_columns(context: AnalysisContext) -> dict[str, tuple[str, ...]]:
+    """Resolved column names for every multiclass model's column tuple."""
+    dataset = context.dataset
+    used = set(dataset.base_schema)
+    result: dict[str, tuple[str, ...]] = {}
+    for model in dataset.metadata.models:
+        cols = model.columns or (model.column,)
+        if dataset.model_schemas[model.name] is not dataset.base_schema:
+            mapped: list[str] = []
+            for col in cols:
+                candidate = col
+                if candidate in used:
+                    candidate = f"{model.name}_{col}"
+                    index = 1
+                    while candidate in used:
+                        candidate = f"{model.name}_{col}_{index}"
+                        index += 1
+                used.add(candidate)
+                mapped.append(candidate)
+            result[model.name] = tuple(mapped)
+        else:
+            result[model.name] = cols
+    return result
+
+
 def truth_plan(context: AnalysisContext) -> PredicatePlan:
     """Encode positive truth using the loader's typed label mapping."""
     metadata = context.dataset.metadata
@@ -205,6 +232,96 @@ def decision_plan(context: AnalysisContext, name: str) -> PredicatePlan:
     )
 
 
+def _resolve_class_index(class_labels: tuple[Label, ...], requested: Label, role: str) -> int:
+    for idx, lbl in enumerate(class_labels):
+        if lbl == requested and type(lbl) is type(requested):
+            return idx
+    raise ValueError(f"Unknown {role} {requested!r}; expected one of {class_labels!r}")
+
+
+def _multiclass_predicted_plan(
+    context: AnalysisContext, name: str, class_idx: int
+) -> PredicatePlan:
+    if name not in context.points:
+        raise ValueError(f"Unknown model: {name!r}")
+    dataset = context.dataset
+    meta = dataset.metadata
+    label = meta.class_labels[class_idx]
+    point = context.points[name]
+    cols = multiclass_score_columns(context)[name]
+    if point.method == "multiclass_hard":
+        col = cols[0]
+        p_name = _polars_name(col)
+        if dataset.model_schemas[name] is dataset.base_schema:
+            expr = pl.col(p_name) == pl.lit(label)
+        else:
+            expr = pl.lit(pl.Series(dataset.pred_int[name] == class_idx))
+        return PredicatePlan(
+            expr,
+            f"(pl.col({p_name!r}) == pl.lit({label!r}))",
+            f"(df[{col!r}] == {label!r})",
+        )
+
+    assert point.method == "multiclass_argmax"
+    col_k = cols[class_idx]
+    p_k = _polars_name(col_k)
+    base_same = dataset.model_schemas[name] is dataset.base_schema
+    p_parts: list[str] = []
+    d_parts: list[str] = []
+    expr_parts: list[pl.Expr] = []
+    for j, col_j in enumerate(cols):
+        if j == class_idx:
+            continue
+        op_str = ">" if j < class_idx else ">="
+        p_j = _polars_name(col_j)
+        if base_same:
+            e_k = pl.col(p_k).cast(pl.Float64)
+            e_j = pl.col(p_j).cast(pl.Float64)
+            expr_parts.append(e_k > e_j if j < class_idx else e_k >= e_j)
+        p_parts.append(
+            f"(pl.col({p_k!r}).cast(pl.Float64) {op_str} pl.col({p_j!r}).cast(pl.Float64))"
+        )
+        d_parts.append(
+            f"(df[{col_k!r}].astype('float64') {op_str} df[{col_j!r}].astype('float64'))"
+        )
+    if base_same:
+        expr = reduce(operator.and_, expr_parts)
+    else:
+        expr = pl.lit(pl.Series(dataset.pred_int[name] == class_idx))
+    return PredicatePlan(
+        expr,
+        "(" + " & ".join(p_parts) + ")",
+        "(" + " & ".join(d_parts) + ")",
+    )
+
+
+def _multiclass_correct_plan(context: AnalysisContext, name: str) -> PredicatePlan:
+    meta = context.dataset.metadata
+    y_name = meta.y_true
+    p_y = _polars_name(y_name)
+    y_int = context.dataset.y_int
+    assert y_int is not None
+    parts = [
+        _combine(
+            (
+                PredicatePlan(
+                    pl.col(p_y) == pl.lit(label),
+                    f"(pl.col({p_y!r}) == pl.lit({label!r}))",
+                    f"(df[{y_name!r}] == {label!r})",
+                ),
+                _multiclass_predicted_plan(context, name, idx),
+            )
+        )
+        for idx, label in enumerate(meta.class_labels)
+    ]
+    combined = _combine(parts, conjunction=False)
+    return PredicatePlan(
+        pl.lit(pl.Series(context.dataset.pred_int[name] == y_int)),
+        combined.polars,
+        combined.pandas,
+    )
+
+
 def _validate_columns(node: PredicateNode, columns: set[str]) -> None:
     if isinstance(node, PredicateCondition):
         if node.column not in columns:
@@ -237,7 +354,14 @@ class _Compiler:
         dataset = self.context.dataset
         task = dataset.metadata.task
         if seed not in self.partitions:
-            target = dataset.target_values if task == "regression" else dataset.y
+            target = (
+                dataset.target_values
+                if task == "regression"
+                else dataset.y_int
+                if task == "multiclass"
+                else dataset.y
+            )
+            assert target is not None
             self.partitions[seed] = partition(target, dataset.groups, seed, task=task)
         assignment = self.partitions[seed]
         if selection.population == "verification":
@@ -276,10 +400,31 @@ class _Compiler:
         return _combine(parts, conjunction=False)
 
     def chip(self, selection: RowFilter) -> PredicatePlan:
-        task = self.context.dataset.metadata.task
+        meta = self.context.dataset.metadata
+        task = meta.task
         if isinstance(selection, (DecisionFilter, ConfusionFilter, DisagreementFilter)):
             if task == "regression":
                 raise ValueError("Classification filters are not valid for regression")
+        if isinstance(selection, (DecisionFilter, ConfusionFilter)) and task == "multiclass":
+            raise ValueError("Binary confusion/decision filters are not valid for multiclass")
+        if isinstance(selection, MulticlassConfusionFilter):
+            if task != "multiclass":
+                raise ValueError("Multiclass confusion filter is only valid for multiclass")
+            true_idx = _resolve_class_index(meta.class_labels, selection.true_class, "true_class")
+            pred_idx = _resolve_class_index(
+                meta.class_labels, selection.predicted_class, "predicted_class"
+            )
+            y_name = meta.y_true
+            p_y = _polars_name(y_name)
+            y_label = meta.class_labels[true_idx]
+            truth_match = PredicatePlan(
+                pl.col(p_y) == pl.lit(y_label),
+                f"(pl.col({p_y!r}) == pl.lit({y_label!r}))",
+                f"(df[{y_name!r}] == {y_label!r})",
+            )
+            return _combine(
+                (truth_match, _multiclass_predicted_plan(self.context, selection.model, pred_idx))
+            )
         if isinstance(selection, DecisionFilter):
             decision = self.decision(selection.model)
             return decision if selection.positive else _not(decision)
@@ -294,8 +439,12 @@ class _Compiler:
         if isinstance(selection, DisagreementFilter):
             if selection.a == selection.b:
                 raise ValueError("Disagreement requires two distinct models")
-            a = _correct(self.decision(selection.a), self.truth)
-            b = _correct(self.decision(selection.b), self.truth)
+            if task == "multiclass":
+                a = _multiclass_correct_plan(self.context, selection.a)
+                b = _multiclass_correct_plan(self.context, selection.b)
+            else:
+                a = _correct(self.decision(selection.a), self.truth)
+                b = _correct(self.decision(selection.b), self.truth)
             return _combine(
                 (
                     a if selection.quadrant in ("both_right", "only_a_right") else _not(a),
@@ -308,13 +457,32 @@ class _Compiler:
             return self.rule(selection.predicate)
         parts = [self.rule(selection.predicate)]
         if selection.lens == "fnr":
-            if task == "regression":
-                raise ValueError("FNR slice filter is not valid for regression")
+            if task != "binary":
+                raise ValueError("FNR slice filter is only valid for binary classification")
             parts.append(self.truth)
         elif selection.lens == "fpr":
-            if task == "regression":
-                raise ValueError("FPR slice filter is not valid for regression")
+            if task != "binary":
+                raise ValueError("FPR slice filter is only valid for binary classification")
             parts.append(_not(self.truth))
+        elif selection.lens == "class_error":
+            if task != "multiclass":
+                raise ValueError("class_error slice filter is only valid for multiclass")
+            target_lbl = (
+                selection.target_class
+                if selection.target_class is not None
+                else meta.class_labels[0]
+            )
+            idx_c = _resolve_class_index(meta.class_labels, target_lbl, "target_class")
+            lbl_c = meta.class_labels[idx_c]
+            y_name = meta.y_true
+            p_y = _polars_name(y_name)
+            parts.append(
+                PredicatePlan(
+                    pl.col(p_y) == pl.lit(lbl_c),
+                    f"(pl.col({p_y!r}) == pl.lit({lbl_c!r}))",
+                    f"(df[{y_name!r}] == {lbl_c!r})",
+                )
+            )
         if selection.population != "all":
             parts.append(self.holdout(selection))
         return _combine(parts)
@@ -325,36 +493,52 @@ class _Compiler:
         p_setup = ["import polars as pl", "", _PREREQUISITE]
         d_setup = ["import pandas as pd", "", _PREREQUISITE]
         columns = prediction_columns(self.context)
+        mc_columns = multiclass_score_columns(self.context)
         for model in metadata.models:
             if dataset.model_schemas[model.name] is not dataset.base_schema:
-                comment = (
-                    f"# Join model {model.name!r} one-to-one on {metadata.id_col!r}, preserving "
-                    f"base order; put its {model.column!r} in {columns[model.name]!r}."
+                src_cols = model.columns or (model.column,)
+                tgt_cols = (
+                    mc_columns[model.name]
+                    if metadata.task == "multiclass"
+                    else (columns[model.name],)
                 )
+                if metadata.task == "multiclass" and len(src_cols) > 1:
+                    mapping_desc = ", ".join(
+                        f"{src!r}->{tgt!r}" for src, tgt in zip(src_cols, tgt_cols, strict=True)
+                    )
+                    comment = (
+                        f"# Join model {model.name!r} one-to-one on {metadata.id_col!r}, "
+                        f"preserving base order ({mapping_desc})."
+                    )
+                else:
+                    comment = (
+                        f"# Join model {model.name!r} one-to-one on {metadata.id_col!r}, "
+                        f"preserving base order; put its {model.column!r} in {tgt_cols[0]!r}."
+                    )
                 p_setup.append(comment)
                 d_setup.append(comment)
         if self.partitions:
             note = "# Replay the evaluation split using the same scikit-learn version."
             replay_code = _REPLAY_REGRESSION if metadata.task == "regression" else _REPLAY
-            y_dtype = "float" if metadata.task == "regression" else "bool"
-            p_setup.extend(
-                (
-                    note,
-                    "",
-                    replay_code,
-                    "",
-                    f"_es_y = df.select({self.truth.polars}).to_series().to_numpy()",
+            if metadata.task == "multiclass":
+                label_map = {lbl: idx for idx, lbl in enumerate(metadata.class_labels)}
+                y_name = metadata.y_true
+                p_y_init = (
+                    f"_es_label_map = {label_map!r}\n"
+                    f"_es_y = np.array([_es_label_map[v] for v in df[{y_name!r}].to_list()], "
+                    "dtype=np.int64)"
                 )
-            )
-            d_setup.extend(
-                (
-                    note,
-                    "",
-                    replay_code,
-                    "",
-                    f"_es_y = {self.truth.pandas}.to_numpy(dtype={y_dtype})",
+                d_y_init = (
+                    f"_es_label_map = {label_map!r}\n"
+                    f"_es_y = np.array([_es_label_map[v] for v in df[{y_name!r}].tolist()], "
+                    "dtype=np.int64)"
                 )
-            )
+            else:
+                y_dtype = "float" if metadata.task == "regression" else "bool"
+                p_y_init = f"_es_y = df.select({self.truth.polars}).to_series().to_numpy()"
+                d_y_init = f"_es_y = {self.truth.pandas}.to_numpy(dtype={y_dtype})"
+            p_setup.extend((note, "", replay_code, "", p_y_init))
+            d_setup.extend((note, "", replay_code, "", d_y_init))
             if (group := metadata.group_col) is not None:
                 p_setup.extend(
                     (

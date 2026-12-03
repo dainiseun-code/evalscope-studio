@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -21,6 +21,7 @@ from .metrics.comparison import (
     reverse_comparison,
     sample_indices,
 )
+from .metrics.multiclass import multiclass_evaluate
 from .metrics.regression import regress, regression_trends
 from .metrics.thresholds import PreparedScores, decision_mask, default_point, prepare_scores, sweep
 from .metrics.trends import trends
@@ -29,9 +30,12 @@ from .models import (
     EvaluationReport,
     Label,
     MetricEstimate,
+    MulticlassCalibration,
+    MulticlassConfusion,
     OperatingPoint,
     PairedComparison,
     PathInput,
+    PerClassMetrics,
     SamplePrivacy,
     SchemaVersion,
     SliceRun,
@@ -82,8 +86,9 @@ def prepare_context(
     masks = {}
     points = {}
     for model in metadata.models:
-        name, scores = model.name, dataset.scores[model.name]
+        name = model.name
         if metadata.task == "regression":
+            scores = dataset.scores[name]
             point = overrides.get(name) or OperatingPoint(
                 model=name, method="continuous", decision_rule="identity", costs=settings.costs
             )
@@ -92,6 +97,20 @@ def prepare_context(
             points[name] = point
             masks[name] = np.zeros(len(scores), dtype=np.bool_)
             continue
+        if metadata.task == "multiclass":
+            assert dataset.y_int is not None
+            expected: Literal["multiclass_argmax", "multiclass_hard"] = (
+                "multiclass_argmax" if model.kind == "multiclass_prob" else "multiclass_hard"
+            )
+            point = overrides.get(name) or OperatingPoint(
+                model=name, method=expected, decision_rule="identity", costs=settings.costs
+            )
+            if point.model != name or point.method != expected:
+                raise ValueError(f"Operating point is not applicable to multiclass model {name!r}")
+            points[name] = point
+            masks[name] = np.zeros(len(dataset.y_int), dtype=np.bool_)
+            continue
+        scores = dataset.scores[name]
         if name not in rankings and model.kind == "prob":
             rankings[name] = prepare_scores(
                 dataset.y, scores, dataset.ordinals, weights=dataset.weights
@@ -114,7 +133,7 @@ def evaluate(
     data: DataInput | None = None,
     *,
     y_true: str,
-    models: Mapping[str, str] | None = None,
+    models: Mapping[str, str | Sequence[str]] | None = None,
     base: DataInput | None = None,
     model_files: Mapping[str, ModelFile] | None = None,
     id_col: str | None = None,
@@ -123,6 +142,7 @@ def evaluate(
     weight_col: str | None = None,
     exclude_cols: Sequence[str] = (),
     pos_label: Label | None = None,
+    class_labels: Sequence[Label] | None = None,
     task: TaskKind | None = None,
     display_name: str | None = None,
     splitlint_report: PathInput | None = None,
@@ -131,7 +151,7 @@ def evaluate(
     inference: bool = True,
     include_slices: bool = True,
 ) -> EvaluationReport:
-    """Evaluate ordered binary or regression predictions without starting a server."""
+    """Evaluate ordered binary, regression, or multiclass predictions without starting a server."""
     from .export.projection import project
 
     resolved_task: TaskKind = task or (config.task if config is not None else "binary")
@@ -148,6 +168,7 @@ def evaluate(
             weight_col=weight_col,
             exclude_cols=exclude_cols,
             pos_label=pos_label,
+            class_labels=class_labels,
             task=resolved_task,
             display_name=display_name,
             splitlint_report=splitlint_report,
@@ -201,6 +222,9 @@ def analyze_context(
     cap = settings.effective_sample_cap
     scatter_indices = sample_indices(total, cap, settings.seed)
     confusions: dict[str, ConfusionCounts] = {}
+    multiclass_confusions: dict[str, MulticlassConfusion] = {}
+    per_class: dict[str, tuple[PerClassMetrics, ...]] = {}
+    multiclass_calibrations: dict[str, MulticlassCalibration] = {}
     leaderboard: dict[str, dict[str, MetricEstimate]] = {}
     correctness: dict[str, NDArray[np.bool_]] = {}
     curves: dict[str, Curves] = {}
@@ -211,8 +235,8 @@ def analyze_context(
     qq_results: dict[str, ResidualQQ] = {}
     for model in metadata.models:
         name, kind = model.name, model.kind
-        scores = dataset.scores[name]
         if task == "regression":
+            scores = dataset.scores[name]
             leaderboard[name], parities[name], qq_results[name] = regress(
                 y_target, scores, weights=weights, scatter_indices=scatter_indices
             )
@@ -221,6 +245,27 @@ def analyze_context(
             )
             correctness[name] = np.zeros(total, dtype=np.bool_)
             continue
+        if task == "multiclass":
+            assert dataset.y_int is not None
+            mc_bundle = multiclass_evaluate(
+                dataset.y_int,
+                dataset.pred_int[name],
+                dataset.probs.get(name),
+                metadata.class_labels,
+                kind=kind,
+                weights=weights,
+                calibration_strategy="uniform",
+                calibration_bins=settings.calibration_bins,
+                times=dataset.times,
+            )
+            multiclass_confusions[name] = mc_bundle.confusion
+            leaderboard[name] = mc_bundle.leaderboard
+            per_class[name] = mc_bundle.per_class
+            multiclass_calibrations[name] = mc_bundle.calibration
+            trend_results[name] = mc_bundle.trends
+            correctness[name] = dataset.pred_int[name] == dataset.y_int
+            continue
+        scores = dataset.scores[name]
         pred = context.masks[name]
         prepared = context.prepared.get(name)
         confusions[name], leaderboard[name], curves[name] = classify(
@@ -313,9 +358,11 @@ def analyze_context(
         from .metrics.slice_discovery import partition
         from .metrics.slices import run_slices
 
-        assignment = partition(
-            y_target if task == "regression" else y, dataset.groups, settings.seed, task=task
+        truth_split = (
+            y_target if task == "regression" else dataset.y_int if task == "multiclass" else y
         )
+        assert truth_split is not None
+        assignment = partition(truth_split, dataset.groups, settings.seed, task=task)
         main_run = run_slices(context, assignment=assignment, retuned=retuned)
         slice_runs = (main_run,)
         if settings.default_pair is not None and settings.slice_lens != "model_b_regression":
@@ -325,7 +372,9 @@ def analyze_context(
             slice_runs += (regression,)
 
     schema_ver: SchemaVersion = (
-        "1.1" if (task == "regression" or metadata.weight_col is not None) else "1.0"
+        "2.0"
+        if task == "multiclass"
+        else ("1.1" if (task == "regression" or metadata.weight_col is not None) else "1.0")
     )
     report = EvaluationReport(
         schema_version=schema_ver,
@@ -334,6 +383,9 @@ def analyze_context(
         operating_points=context.points,
         leaderboard=leaderboard,
         confusions=confusions,
+        multiclass_confusions=multiclass_confusions,
+        per_class=per_class,
+        multiclass_calibration=multiclass_calibrations,
         curves=curves,
         sweeps=sweeps,
         calibration=calibrations,

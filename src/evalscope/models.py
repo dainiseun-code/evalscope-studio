@@ -16,8 +16,8 @@ if TYPE_CHECKING:
     from .evaluation import AnalysisContext
 
 Label = str | int | float | bool
-ModelKind = Literal["prob", "hard", "continuous"]
-SchemaVersion = Literal["1.0", "1.1"]
+ModelKind = Literal["prob", "hard", "continuous", "multiclass_prob", "multiclass_hard"]
+SchemaVersion = Literal["1.0", "1.1", "2.0"]
 PathInput = str | PathLike[str]
 
 
@@ -39,6 +39,7 @@ class ModelMetadata(Contract):
     name: str
     column: str
     kind: ModelKind
+    columns: tuple[str, ...] = ()
 
 
 class UpstreamSummary(Contract):
@@ -58,6 +59,7 @@ class DatasetMetadata(Contract):
     task: TaskKind = "binary"
     pos_label: Label | None = None
     label_mapping: LabelMapping | None = None
+    class_labels: tuple[Label, ...] = ()
     model_names: tuple[str, ...]
     models: tuple[ModelMetadata, ...]
     id_col: str | None = None
@@ -111,7 +113,15 @@ class MetricEstimate(Contract):
 
 class OperatingPoint(Contract):
     model: str
-    method: Literal["threshold", "hard_label", "capacity", "all_negative", "continuous"]
+    method: Literal[
+        "threshold",
+        "hard_label",
+        "capacity",
+        "all_negative",
+        "continuous",
+        "multiclass_argmax",
+        "multiclass_hard",
+    ]
     threshold: Probability | None = None
     decision_rule: Literal[">=", "identity", "top_k", "never"]
     costs: Costs = Field(default_factory=Costs)
@@ -128,7 +138,7 @@ class OperatingPoint(Contract):
     def _coherent_policy(self) -> Self:
         if self.method == "threshold":
             valid = self.threshold is not None and self.decision_rule == ">="
-        elif self.method in ("hard_label", "continuous"):
+        elif self.method in ("hard_label", "continuous", "multiclass_argmax", "multiclass_hard"):
             valid = self.threshold is None and self.decision_rule == "identity"
         elif self.method == "all_negative":
             valid = self.threshold is None and self.decision_rule == "never"
@@ -289,6 +299,7 @@ class SliceFilter(Contract):
     population: Literal["verification", "discovery", "all"] = "verification"
     lens: SliceLens = "overall_error"
     seed: NonNegativeCount | None = None
+    target_class: Label | None = None
 
 
 class SearchFilter(Contract):
@@ -297,8 +308,16 @@ class SearchFilter(Contract):
     columns: Annotated[tuple[str, ...], Field(strict=False)] = ()
 
 
+class MulticlassConfusionFilter(Contract):
+    kind: Literal["multiclass_confusion"] = "multiclass_confusion"
+    model: str
+    true_class: Label
+    predicted_class: Label
+
+
 RowFilter = Annotated[
     ConfusionFilter
+    | MulticlassConfusionFilter
     | DisagreementFilter
     | FeatureFilter
     | SliceFilter
@@ -350,6 +369,7 @@ class SliceRun(Contract):
     model: str
     lens: SliceLens
     pair: tuple[str, str] | None = None
+    target_class: Label | None = None
     partition_id: str
     seed: NonNegativeCount
     discovery_rows: NonNegativeCount = 0
@@ -389,6 +409,7 @@ class SnapshotState(Contract):
     calibration_strategy: Literal["uniform", "quantile"] = "uniform"
     calibration_bins: NonNegativeCount = 10
     period: Literal["auto", "day", "week", "month"] = "auto"
+    target_class: Label | None = None
 
 
 class CapturedCohort(Contract):
@@ -400,6 +421,23 @@ class CapturedCohort(Contract):
     pandas_code: str | None = None
 
 
+class MulticlassConfusion(Contract):
+    labels: tuple[Label, ...]
+    counts: tuple[tuple[NonNegativeCount, ...], ...]
+
+
+class PerClassMetrics(Contract):
+    label: Label
+    support: NonNegativeCount
+    weighted_support: FiniteFloat | None = None
+    metrics: dict[str, MetricEstimate]
+
+
+class MulticlassCalibration(Contract):
+    confidence: Calibration | None = None
+    ovr: dict[str, Calibration] = Field(default_factory=dict)
+
+
 class EvaluationReport(Contract):
     schema_version: SchemaVersion = "1.0"
     metadata: DatasetMetadata
@@ -407,6 +445,9 @@ class EvaluationReport(Contract):
     operating_points: dict[str, OperatingPoint]
     leaderboard: dict[str, dict[str, MetricEstimate]]
     confusions: dict[str, ConfusionCounts]
+    multiclass_confusions: dict[str, MulticlassConfusion] = Field(default_factory=dict)
+    per_class: dict[str, tuple[PerClassMetrics, ...]] = Field(default_factory=dict)
+    multiclass_calibration: dict[str, MulticlassCalibration] = Field(default_factory=dict)
     curves: dict[str, Curves] = Field(default_factory=dict)
     sweeps: dict[str, tuple[SweepPoint, ...]] = Field(default_factory=dict)
     calibration: dict[str, dict[str, Calibration]] = Field(default_factory=dict)

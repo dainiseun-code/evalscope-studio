@@ -9,7 +9,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import ValidationError
@@ -25,6 +25,7 @@ from ..inspection import InspectResult, inspect_dataset
 from ..loader import load_dataset
 from ..metrics.calibration import calibration
 from ..metrics.classification import HARD_REASON
+from ..metrics.multiclass import multiclass_evaluate
 from ..metrics.regression import regression_trends
 from ..metrics.slice_discovery import partition
 from ..metrics.slices import run_slices
@@ -54,6 +55,9 @@ from .requests import (
 )
 from .session import DatasetSession, LoadedDataset
 from .uploads import UploadStore
+
+if TYPE_CHECKING:
+    from ..loader import ModelFile
 
 router = APIRouter(prefix="/api")
 _T = TypeVar("_T")
@@ -135,7 +139,9 @@ def _state(view: LoadedDataset | None) -> StateResponse:
         status="loaded",
         provenance_note=metadata.provenance_note,
         capabilities=Capabilities(
-            probability_models=tuple(m.name for m in metadata.models if m.kind == "prob"),
+            probability_models=tuple(
+                m.name for m in metadata.models if m.kind in ("prob", "multiclass_prob")
+            ),
             model_comparison=len(metadata.model_names) > 1,
             slices=bool(view.dataset.features),
             trends=metadata.time_col is not None,
@@ -260,18 +266,26 @@ def _load(session: DatasetSession, store: UploadStore, body: LoadRequest) -> Loa
             "task": body.task,
             "exclude_cols": body.exclude_cols,
             "pos_label": body.pos_label,
+            "class_labels": body.class_labels,
             "splitlint_report": body.splitlint_report,
         }
         cfg = body.config
-        if body.task == "regression":
+        if body.task in ("regression", "multiclass"):
             if cfg is None:
-                cfg = EvalConfig(task="regression")
-            elif cfg.task != "regression":
-                cfg = cfg.model_copy(update={"task": "regression"})
+                cfg = EvalConfig(task=body.task)
+            elif cfg.task != body.task:
+                cfg = cfg.model_copy(update={"task": body.task})
         if body.base is not None:
             assert body.model_files is not None
-            files = {
-                model: spec if isinstance(spec, str) else (spec[0], spec[1])
+            files: dict[str, ModelFile] = {
+                model: (
+                    spec
+                    if isinstance(spec, str)
+                    else (
+                        cast(str, spec[0]),
+                        tuple(spec[1]) if isinstance(spec[1], list) else spec[1],
+                    )
+                )
                 for model, spec in body.model_files.items()
             }
             dataset = load_dataset(base=body.base, model_files=files, **kwargs)
@@ -314,6 +328,8 @@ def _context(
         updates["default_pair"] = body.ordered_pair
     if body.lens is not None:
         updates["slice_lens"] = body.lens
+    if body.target_class is not None:
+        updates["target_class"] = body.target_class
     if privacy is not None:
         if privacy.max_sample_rows is not None:
             updates["max_sample_rows"] = privacy.max_sample_rows
@@ -376,15 +392,28 @@ def _slice(
 ) -> SliceRun:
     def run() -> SliceRun:
         task = context.dataset.metadata.task
-        target = context.dataset.target_values if task == "regression" else context.dataset.y
+        target = (
+            context.dataset.target_values
+            if task == "regression"
+            else context.dataset.y_int
+            if task == "multiclass"
+            else context.dataset.y
+        )
+        assert target is not None
         assignment = view.cached(
             "partition",
             (context.config.seed, task),
             lambda: partition(target, context.dataset.groups, context.config.seed, task=task),
         )
-        return run_slices(context, lens=lens, assignment=assignment, retuned=retuned)
+        return run_slices(
+            context,
+            lens=lens,
+            target_class=context.config.target_class,
+            assignment=assignment,
+            retuned=retuned,
+        )
 
-    result = view.cached("slices", (_key(context), lens, retuned), run)
+    result = view.cached("slices", (_key(context), lens, context.config.target_class, retuned), run)
     view.remember_run(context, result, retuned)
     return result
 
@@ -408,7 +437,7 @@ async def overview(request: Request, body: OverviewRequest) -> OverviewResponse:
 async def threshold(request: Request, body: ThresholdRequest) -> ThresholdResponse:
     def work(view: LoadedDataset) -> ThresholdResponse:
         context = _context(view, body)
-        if context.dataset.metadata.task == "regression":
+        if context.dataset.metadata.task in ("regression", "multiclass"):
             return ThresholdResponse(
                 dataset_version=view.version,
                 point=None,
@@ -480,6 +509,32 @@ async def reliability(request: Request, body: CalibrationRequest) -> Calibration
                         weights=dataset.weights,
                         period=body.period,
                     ),
+                    biases=(),
+                )
+            if dataset.metadata.task == "multiclass":
+                assert dataset.y_int is not None
+                model_meta = next(m for m in dataset.metadata.models if m.name == name)
+                mc_bundle = multiclass_evaluate(
+                    dataset.y_int,
+                    dataset.pred_int[name],
+                    dataset.probs.get(name),
+                    dataset.metadata.class_labels,
+                    kind=model_meta.kind,
+                    weights=dataset.weights,
+                    calibration_strategy=body.strategy,
+                    calibration_bins=context.config.calibration_bins,
+                    times=dataset.times,
+                    period=body.period,
+                )
+                conf_cal = mc_bundle.calibration.confidence or Calibration(
+                    strategy=body.strategy,
+                    reason="Hard predictions only — per-class probabilities required.",
+                )
+                return CalibrationResponse(
+                    dataset_version=view.version,
+                    calibration=conf_cal,
+                    multiclass_calibration=mc_bundle.calibration,
+                    trends=mc_bundle.trends,
                     biases=(),
                 )
             y, scores = dataset.y, dataset.scores[name]
@@ -664,7 +719,7 @@ async def export_snapshot(request: Request, body: SnapshotRequest) -> Response:
                 body.retuned,
                 body.strategy,
                 body.period,
-                tuple((r.model, r.lens, r.pair) for r in runs),
+                tuple((r.model, r.lens, r.pair, r.target_class) for r in runs),
             ),
             lambda: capture.capture(
                 context,

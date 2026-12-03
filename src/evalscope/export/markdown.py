@@ -5,7 +5,13 @@ from __future__ import annotations
 import re
 from html import escape
 
-from ..models import EvaluationReport, MetricEstimate, OperatingPoint, PairedComparison, SliceResult
+from ..models import (
+    EvaluationReport,
+    MetricEstimate,
+    OperatingPoint,
+    PairedComparison,
+    SliceResult,
+)
 from ..predicates import predicate_label
 
 _MARKUP = re.compile(r"([\\`*_{}\[\]()#!|])")
@@ -33,6 +39,18 @@ _NAMES = {
     "abs_error": "Absolute error",
     "sq_error": "Squared error",
     "signed_residual": "Signed residual",
+    "macro_precision": "Macro precision",
+    "macro_recall": "Macro recall",
+    "macro_f1": "Macro F1",
+    "micro_precision": "Micro precision",
+    "micro_recall": "Micro recall",
+    "micro_f1": "Micro F1",
+    "top_1_class_accuracy": "Top-1 class accuracy",
+    "top_2_class_accuracy": "Top-2 class accuracy",
+    "top_3_class_accuracy": "Top-3 class accuracy",
+    "top_4_class_accuracy": "Top-4 class accuracy",
+    "top_5_class_accuracy": "Top-5 class accuracy",
+    "class_error": "Class error",
 }
 _POINT_PROVENANCE = {
     "fixed": "Fixed",
@@ -289,6 +307,37 @@ def render_markdown(report: EvaluationReport) -> str:
                 f"| {_text(name)} | {counts['TP']:,} | {counts['FP']:,} "
                 f"| {counts['FN']:,} | {counts['TN']:,} |"
             )
+    if metadata.task == "multiclass" and report.multiclass_confusions:
+        lines.extend(("", "## Multiclass confusion matrices"))
+        for name in metadata.model_names:
+            mc = report.multiclass_confusions[name]
+            header = "| True \\ Pred | " + " | ".join(_text(str(lbl)) for lbl in mc.labels) + " |"
+            sep = "| --- | " + " | ".join("---:" for _ in mc.labels) + " |"
+            lines.extend(("", f"### {_text(name)}", "", header, sep))
+            for lbl, row_counts in zip(mc.labels, mc.counts, strict=True):
+                cells = " | ".join(f"{c:,}" for c in row_counts)
+                lines.append(f"| {_text(str(lbl))} | {cells} |")
+        if report.per_class:
+            lines.extend(
+                (
+                    "",
+                    "## Per-class OvR metrics",
+                    "",
+                    "| Model | Class | Support | Precision | Recall | F1 "
+                    "| ROC AUC | Average precision |",
+                    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+                )
+            )
+            for name in metadata.model_names:
+                for pc in report.per_class.get(name, ()):
+                    lines.append(
+                        f"| {_text(name)} | {_text(str(pc.label))} | {pc.support:,} "
+                        f"| {_estimate(pc.metrics.get('precision'))} "
+                        f"| {_estimate(pc.metrics.get('recall'))} "
+                        f"| {_estimate(pc.metrics.get('f1'))} "
+                        f"| {_estimate(pc.metrics.get('roc_auc'))} "
+                        f"| {_estimate(pc.metrics.get('average_precision'))} |"
+                    )
     lines.extend(
         (
             "",

@@ -44,7 +44,11 @@ def partition(
     d, v = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
     digest = hashlib.sha256(f"{task}-split-2:{seed}:{groups is not None}:".encode())
     digest.update(
-        truth.astype("u1").tobytes() if task == "binary" else truth.astype("<f8").tobytes()
+        truth.astype("u1").tobytes()
+        if task == "binary"
+        else truth.astype("<i8").tobytes()
+        if task == "multiclass"
+        else truth.astype("<f8").tobytes()
     )
     codes = None
     if groups is not None:

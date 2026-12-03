@@ -54,6 +54,23 @@ def _unit_draws(y: NDArray[np.bool_], g: Ints | None, rounds: int, seed: int) ->
             yield weights
 
 
+def _unit_draws_multiclass(
+    y_int: Ints, num_classes: int, g: Ints | None, rounds: int, seed: int
+) -> Iterator[Ints]:
+    rng = np.random.default_rng(seed)
+    if g is not None:
+        ng = int(np.max(g)) + 1
+        for _ in range(rounds):
+            yield np.bincount(rng.integers(ng, size=ng), minlength=ng)
+    else:
+        strata = tuple(ix for k in range(num_classes) if (ix := np.flatnonzero(y_int == k)).size)
+        for _ in range(rounds):
+            weights = np.empty(y_int.size, dtype=np.int64)
+            for ix in strata:
+                weights[ix] = np.bincount(rng.integers(ix.size, size=ix.size), minlength=ix.size)
+            yield weights
+
+
 def draw_weights(y: ArrayLike, groups: ArrayLike | None, rounds: int, seed: int) -> Iterator[Ints]:
     """Yield one aligned, full-row integer multiplicity vector per draw."""
     labels = np.asarray(y, dtype=np.bool_)
@@ -297,6 +314,195 @@ def _bootstrap_regression(ctx: AnalysisContext, g: Ints | None, units: int) -> R
     return out
 
 
+def _ovr_rank_batch(
+    order: Ints,
+    ranked_units: Ints,
+    ranked_y: NDArray[np.bool_],
+    ranked_obs_w: Floats | None,
+    starts: Ints | None,
+    weights: Ints,
+) -> tuple[Floats, Floats]:
+    mass = np.ascontiguousarray(weights[:, ranked_units], dtype=np.float64)
+    if ranked_obs_w is not None:
+        mass *= ranked_obs_w
+    events = mass * ranked_y
+    if starts is not None:
+        mass = np.add.reduceat(mass, starts, axis=1)
+        events = np.add.reduceat(events, starts, axis=1)
+    cp = events.cumsum(axis=1)
+    cum = mass.cumsum(axis=1)
+    pos = cp[:, -1]
+    neg = cum[:, -1] - pos
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ap = np.einsum("ij,ij->i", events, cp / np.where(cum > 0, cum, 1.0)) / pos
+        auc = np.einsum("ij,ij->i", mass - events, cp - 0.5 * events) / (pos * neg)
+    bad = (pos <= 0) | (neg <= 0)
+    ap[bad] = np.nan
+    auc[bad] = np.nan
+    return auc, ap
+
+
+def _bootstrap_multiclass(ctx: AnalysisContext, g: Ints | None, units: int) -> Replicates:
+    y_int = ctx.dataset.y_int
+    assert y_int is not None
+    class_labels = ctx.dataset.metadata.class_labels
+    k_classes = len(class_labels)
+    obs_w = ctx.dataset.weights
+    rounds = ctx.config.bootstrap_rounds
+    max_k = min(5, k_classes)
+    metric_names = (
+        "accuracy",
+        "macro_precision",
+        "macro_recall",
+        "macro_f1",
+        "micro_precision",
+        "micro_recall",
+        "micro_f1",
+        *(f"top_{k}_class_accuracy" for k in range(1, max_k + 1)),
+        "log_loss",
+        "brier",
+        "roc_auc",
+        "average_precision",
+    )
+    out: Replicates = {
+        name: {m: np.full(rounds, np.nan) for m in metric_names} for name in ctx.points
+    }
+    if g is not None and units < 2:
+        return out
+
+    n = y_int.size
+    y_onehot = np.zeros((n, k_classes), dtype=np.float64)
+    y_onehot[np.arange(n), y_int] = 1.0
+
+    prepared_models: dict[
+        str,
+        tuple[
+            Floats,
+            Floats,
+            Floats,
+            Floats | None,
+            Floats | None,
+            Floats | None,
+            list[tuple[Ints, Ints, NDArray[np.bool_], Floats | None, Ints | None]],
+        ],
+    ] = {}
+    for name in out:
+        pred = ctx.dataset.pred_int[name]
+        p_onehot = np.zeros((n, k_classes), dtype=np.float64)
+        p_onehot[np.arange(n), pred] = 1.0
+        tp_onehot = y_onehot * p_onehot
+        correct_vec = (pred == y_int).astype(np.float64)
+        prob_arr = ctx.dataset.probs.get(name)
+        hits_mat: Floats | None = None
+        row_ll: Floats | None = None
+        row_brier: Floats | None = None
+        rank_specs: list[tuple[Ints, Ints, NDArray[np.bool_], Floats | None, Ints | None]] = []
+        if prob_arr is not None:
+            if max_k >= 2:
+                ranked = np.argsort(-prob_arr, axis=1, kind="stable")
+                hits_mat = np.column_stack(
+                    [
+                        np.any(ranked[:, :k] == y_int[:, None], axis=1).astype(np.float64)
+                        for k in range(2, max_k + 1)
+                    ]
+                )
+            p_true = np.clip(prob_arr[np.arange(n), y_int], LOG_EPSILON, 1.0 - LOG_EPSILON)
+            row_ll = -np.log(p_true)
+            row_brier = np.sum(prob_arr**2, axis=1) + 1.0 - 2.0 * prob_arr[np.arange(n), y_int]
+            for c_idx in range(k_classes):
+                col_s = prob_arr[:, c_idx]
+                order = np.argsort(-col_s, kind="mergesort")
+                sorted_s = col_s[order]
+                starts = np.r_[0, np.flatnonzero(sorted_s[:-1] != sorted_s[1:]) + 1]
+                starts_arg = None if starts.size == n else starts
+                r_units = order if g is None else g[order]
+                r_y = (y_int == c_idx)[order]
+                r_w = obs_w[order] if obs_w is not None else None
+                rank_specs.append((order, r_units, r_y, r_w, starts_arg))
+        prepared_models[name] = (
+            correct_vec,
+            p_onehot,
+            tp_onehot,
+            hits_mat,
+            row_ll,
+            row_brier,
+            rank_specs,
+        )
+
+    gen = _unit_draws_multiclass(y_int, k_classes, g, rounds, ctx.config.seed)
+    batch_size = min(64, max(1, 500_000 // n))
+    for start in range(0, rounds, batch_size):
+        unit_mult = np.stack(list(islice(gen, batch_size)))
+        row_mult = unit_mult if g is None else unit_mult[:, g]
+        eff_w = row_mult.astype(np.float64) if obs_w is None else row_mult * obs_w
+        w_sum = eff_w.sum(axis=1)
+        valid_w = w_sum > 0.0
+        safe_w = np.where(valid_w, w_sum, 1.0)
+        true_k = eff_w @ y_onehot
+
+        sl = slice(start, start + len(unit_mult))
+        for name, (
+            correct_vec,
+            p_onehot,
+            tp_onehot,
+            hits_mat,
+            row_ll,
+            row_brier,
+            rank_specs,
+        ) in prepared_models.items():
+            rep = out[name]
+            acc = (eff_w @ correct_vec) / safe_w
+            acc[~valid_w] = np.nan
+            rep["accuracy"][sl] = acc
+            rep["micro_precision"][sl] = acc
+            rep["micro_recall"][sl] = acc
+            rep["micro_f1"][sl] = acc
+            rep["top_1_class_accuracy"][sl] = acc
+
+            pred_k = eff_w @ p_onehot
+            tp_k = eff_w @ tp_onehot
+            with np.errstate(divide="ignore", invalid="ignore"):
+                prec_k = np.where(pred_k > 0.0, tp_k / pred_k, np.nan)
+                rec_k = np.where(true_k > 0.0, tp_k / true_k, np.nan)
+                f1_den = pred_k + true_k
+                f1_k = np.where(f1_den > 0.0, (2.0 * tp_k) / f1_den, np.nan)
+                for m_arr, tgt in (
+                    (prec_k, "macro_precision"),
+                    (rec_k, "macro_recall"),
+                    (f1_k, "macro_f1"),
+                ):
+                    cnt = np.sum(~np.isnan(m_arr), axis=1)
+                    vals = np.where(cnt > 0, np.nansum(m_arr, axis=1) / np.maximum(cnt, 1), np.nan)
+                    vals[~valid_w] = np.nan
+                    rep[tgt][sl] = vals
+
+            if hits_mat is not None:
+                hits_res = (eff_w @ hits_mat) / safe_w[:, None]
+                hits_res[~valid_w, :] = np.nan
+                for idx_k, k in enumerate(range(2, max_k + 1)):
+                    rep[f"top_{k}_class_accuracy"][sl] = hits_res[:, idx_k]
+            if row_ll is not None and row_brier is not None:
+                ll_d = (eff_w @ row_ll) / safe_w
+                br_d = (eff_w @ row_brier) / safe_w
+                ll_d[~valid_w] = np.nan
+                br_d[~valid_w] = np.nan
+                rep["log_loss"][sl] = ll_d
+                rep["brier"][sl] = br_d
+            if rank_specs:
+                aucs = np.empty((len(unit_mult), k_classes), dtype=np.float64)
+                aps = np.empty((len(unit_mult), k_classes), dtype=np.float64)
+                for c_idx, (order, r_units, r_y, r_w, starts_arg) in enumerate(rank_specs):
+                    aucs[:, c_idx], aps[:, c_idx] = _ovr_rank_batch(
+                        order, r_units, r_y, r_w, starts_arg, unit_mult
+                    )
+                for mat, tgt in ((aucs, "roc_auc"), (aps, "average_precision")):
+                    cnt = np.sum(~np.isnan(mat), axis=1)
+                    vals = np.where(cnt > 0, np.nansum(mat, axis=1) / np.maximum(cnt, 1), np.nan)
+                    vals[~valid_w] = np.nan
+                    rep[tgt][sl] = vals
+    return out
+
+
 def bootstrap_metrics(context: AnalysisContext) -> Replicates:
     """Aligned replicate vectors, never an array of draws × rows × models."""
     ctx = context
@@ -305,6 +511,12 @@ def bootstrap_metrics(context: AnalysisContext) -> Replicates:
         g = _group_ids(ctx.dataset.groups, y_reg.size)
         units = y_reg.size if g is None else int(np.max(g)) + 1
         return _bootstrap_regression(ctx, g, units)
+    if ctx.dataset.metadata.task == "multiclass":
+        y_int = ctx.dataset.y_int
+        assert y_int is not None
+        g = _group_ids(ctx.dataset.groups, y_int.size)
+        units = y_int.size if g is None else int(np.max(g)) + 1
+        return _bootstrap_multiclass(ctx, g, units)
     y = ctx.dataset.y
     rounds = ctx.config.bootstrap_rounds
     g = _group_ids(ctx.dataset.groups, y.size)

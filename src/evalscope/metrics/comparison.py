@@ -29,11 +29,28 @@ _SCORE_BIN_COUNT = 10
 _DELTA_BIN_COUNT = 21
 _PAIRED_METRICS = ("roc_auc", "average_precision", "brier", "log_loss", "f1", "accuracy")
 _REGRESSION_PAIRED_METRICS = ("mae", "rmse", "r2", "bias", "median_abs_error")
+_MULTICLASS_PAIRED_METRICS = (
+    "accuracy",
+    "macro_f1",
+    "micro_f1",
+    "macro_precision",
+    "macro_recall",
+    "top_1_class_accuracy",
+    "top_2_class_accuracy",
+    "top_3_class_accuracy",
+    "top_4_class_accuracy",
+    "top_5_class_accuracy",
+    "log_loss",
+    "brier",
+    "roc_auc",
+    "average_precision",
+)
 SINGLE_MODEL_REASON = "Pairwise comparison requires a second model."
 _MIXED_OBJECTIVES_REASON = "Expected cost and expected payoff are not comparable objectives."
 _REGRESSION_QUADRANT_REASON = (
     "Binary confusion quadrants and McNemar are not applicable to regression."
 )
+_MULTICLASS_HARD_SCORE_REASON = "Hard predictions only — per-class probabilities required."
 
 
 def mcnemar(b: int, c: int, *, clustered: bool = False) -> McNemar:
@@ -164,6 +181,34 @@ def _comparative_deltas(
             out[name] = point
         return out
 
+    if context.dataset.metadata.task == "multiclass":
+        out_mc: dict[str, MetricEstimate] = {}
+        for name in _MULTICLASS_PAIRED_METRICS:
+            if name not in leaderboard[model_a] or name not in leaderboard[model_b]:
+                continue
+            point = _point_delta(
+                name,
+                leaderboard[model_a][name],
+                leaderboard[model_b][name],
+                model_a=model_a,
+                model_b=model_b,
+            )
+            if draws is not None:
+                a_draws = draws[model_a].get(name)
+                b_draws = draws[model_b].get(name)
+                if a_draws is not None and b_draws is not None:
+                    point = summarize(
+                        point,
+                        b_draws - a_draws,
+                        level=context.config.interval_level,
+                        rounds=context.config.bootstrap_rounds,
+                        seed=context.config.seed,
+                        method=method,
+                        paired=True,
+                    )
+            out_mc[name] = point
+        return out_mc
+
     objective_a = context.points[model_a].objective
     objective_b = context.points[model_b].objective
     out = {}
@@ -261,7 +306,24 @@ def compare_pair(
     bins: ScoreBins | None = None
     histogram: DeltaHistogram | None = None
     score_reason = None
-    if all(context.points[name].method != "hard_label" for name in (model_a, model_b)):
+    if context.dataset.metadata.task == "multiclass":
+        probs_a = context.dataset.probs.get(model_a)
+        probs_b = context.dataset.probs.get(model_b)
+        y_int = context.dataset.y_int
+        if probs_a is not None and probs_b is not None and y_int is not None:
+            row_idx = np.arange(y_int.size)
+            a_p = probs_a[row_idx, y_int]
+            b_p = probs_b[row_idx, y_int]
+            histogram = _delta_histogram(b_p - a_p)
+            if scatter_indices.size:
+                scatter = tuple(
+                    (float(a_p[i]), float(b_p[i]), int(y_int[i])) for i in scatter_indices
+                )
+            else:
+                bins = _score_bins(a_p, b_p)
+        else:
+            score_reason = _MULTICLASS_HARD_SCORE_REASON
+    elif all(context.points[name].method != "hard_label" for name in (model_a, model_b)):
         a_scores, b_scores = context.dataset.scores[model_a], context.dataset.scores[model_b]
         histogram = _delta_histogram(b_scores - a_scores)
         if scatter_indices.size:

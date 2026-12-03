@@ -8,7 +8,7 @@ Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 OpenProbability = Annotated[float, Field(gt=0, lt=1, allow_inf_nan=False)]
 PositiveCount = Annotated[int, Field(gt=0)]
 NonNegativeCount = Annotated[int, Field(ge=0)]
-TaskKind = Literal["binary", "regression"]
+TaskKind = Literal["binary", "regression", "multiclass"]
 SliceLens = Literal[
     "overall_error",
     "fnr",
@@ -19,6 +19,7 @@ SliceLens = Literal[
     "abs_error",
     "sq_error",
     "signed_residual",
+    "class_error",
 ]
 
 
@@ -56,6 +57,7 @@ class EvalConfig(Contract):
     active_model: str | None = None
     default_pair: tuple[str, str] | None = None
     slice_lens: SliceLens = "overall_error"
+    target_class: str | int | float | bool | None = None
 
     @property
     def effective_sample_cap(self) -> int:

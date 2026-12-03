@@ -121,13 +121,28 @@ class LoadedDataset:
     @staticmethod
     def _capture_signature(context: AnalysisContext, retuned: bool) -> Hashable:
         settings = context.config.model_dump_json(
-            exclude={"default_pair", "active_model", "slice_lens", "max_sample_rows", "no_samples"}
+            exclude={
+                "default_pair",
+                "active_model",
+                "slice_lens",
+                "target_class",
+                "max_sample_rows",
+                "no_samples",
+            }
         )
         points = tuple((k, p.model_dump_json()) for k, p in sorted(context.points.items()))
         return settings, points, retuned
 
     def remember_run(self, context: AnalysisContext, run: SliceRun, retuned: bool) -> None:
-        key = self._capture_signature(context, retuned), (run.model, run.lens, run.pair)
+        key = (
+            self._capture_signature(context, retuned),
+            (
+                run.model,
+                run.lens,
+                run.pair,
+                run.target_class,
+            ),
+        )
         with self._lock:
             if key in self._runs:
                 self._runs.move_to_end(key)

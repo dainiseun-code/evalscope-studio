@@ -27,11 +27,12 @@ if TYPE_CHECKING:
     from .models import PathInput
 
     DataInput = pl.DataFrame | pd.DataFrame | PathInput
-    ModelFile = str | tuple[DataInput, str]
+    ModelFile = str | tuple[DataInput, str | Sequence[str]]
 
 _ColumnRole = Literal["truth", "prediction", "id", "group", "time", "weight", "excluded", "feature"]
 _Scalar = TypeVar("_Scalar", bound=np.generic)
 _Schema = Mapping[str, pl.DataType]
+MULTICLASS_PROB_SUM_TOL = 1e-4
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -49,6 +50,13 @@ class AlignedDataset:
     base_schema: _Schema
     model_schemas: Mapping[str, _Schema]
     y_float: NDArray[np.float64] | None = field(default=None, repr=False)
+    y_int: NDArray[np.int64] | None = field(default=None, repr=False)
+    probs: Mapping[str, NDArray[np.float64]] = field(
+        default_factory=lambda: MappingProxyType({}), repr=False
+    )
+    pred_int: Mapping[str, NDArray[np.int64]] = field(
+        default_factory=lambda: MappingProxyType({}), repr=False
+    )
     weights: NDArray[np.float64] | None = field(default=None, repr=False)
 
     @property
@@ -107,27 +115,38 @@ def _strip_kind(spec: str) -> tuple[str, ModelKind | None]:
     return spec, None
 
 
-def _model_spec(spec: str) -> tuple[str, ModelKind | None]:
-    if not isinstance(spec, str):
-        raise ValueError("a model mapping must be COL or COL:prob/hard")
-    column, kind = _strip_kind(spec)
-    if not column.strip():
-        raise ValueError("prediction column must not be blank")
-    return column, kind
+def _model_spec(spec: str | Sequence[str]) -> tuple[tuple[str, ...], ModelKind | None]:
+    if isinstance(spec, str):
+        column, kind = _strip_kind(spec)
+        if not column.strip():
+            raise ValueError("prediction column must not be blank")
+        return (column,), kind
+    if isinstance(spec, Sequence) and not isinstance(spec, (bytes, bytearray)):
+        cols = tuple(spec)
+        if len(cols) < 2 or any(not isinstance(c, str) or not c.strip() for c in cols):
+            raise ValueError("multiclass probability model requires at least 2 column names")
+        if len(set(cols)) != len(cols):
+            raise ValueError("multiclass probability columns must be distinct")
+        return cols, "multiclass_prob"
+    raise ValueError("a model mapping must be COL, COL:prob/hard, or a sequence of class columns")
 
 
-def _file_spec(spec: ModelFile) -> tuple[DataInput, str, ModelKind | None]:
+def _file_spec(spec: ModelFile) -> tuple[DataInput, tuple[str, ...], ModelKind | None]:
     if isinstance(spec, tuple) and len(spec) == 2:
         source, column_spec = spec
         if isinstance(source, str) and not source.strip():
             raise ValueError("prediction file path must not be blank")
-        column, kind = _model_spec(column_spec)
-        return source, column, kind
+        columns, kind = _model_spec(column_spec)
+        return source, columns, kind
     if isinstance(spec, str):
         path_column, kind = _strip_kind(spec)
         path, sep, column = path_column.rpartition(":")
         if sep and path.strip() and column.strip():
-            return path, column, kind
+            if "," in column and kind is None:
+                cols = tuple(part.strip() for part in column.split(","))
+                if len(cols) >= 2 and all(cols) and len(set(cols)) == len(cols):
+                    return path, cols, "multiclass_prob"
+            return path, (column,), kind
     raise ValueError("a model file mapping must be PATH:COL[:prob|:hard] or (source, column)")
 
 
@@ -135,6 +154,108 @@ def _is_label(value: object) -> bool:
     return isinstance(value, (str, int, float, bool)) and (
         not isinstance(value, float) or isfinite(value)
     )
+
+
+def _label_key(value: Label) -> tuple[type, Label]:
+    if isinstance(value, bool):
+        return (bool, value)
+    if isinstance(value, int):
+        return (int, value)
+    if isinstance(value, float):
+        return (float, value)
+    return (str, value)
+
+
+def _validate_class_labels(class_labels: Sequence[Label] | None) -> tuple[Label, ...]:
+    if class_labels is None or isinstance(class_labels, str):
+        raise ValueError("multiclass evaluation requires an explicit sequence of class_labels")
+    ordered = tuple(class_labels)
+    if len(ordered) < 2 or not all(_is_label(label) for label in ordered):
+        raise ValueError("class_labels must contain at least 2 finite non-null scalar labels")
+    seen: set[tuple[type, Label]] = set()
+    for label in ordered:
+        key = _label_key(label)
+        if key in seen:
+            raise ValueError(f"duplicate class label {label!r} in class_labels")
+        seen.add(key)
+    return ordered
+
+
+def _map_labels(
+    series: pl.Series, class_labels: tuple[Label, ...], *, role: str
+) -> NDArray[np.int64]:
+    dtype = series.dtype
+    if dtype not in (pl.String, pl.Categorical, pl.Enum, pl.Boolean) and not (
+        dtype.is_integer() or dtype.is_float()
+    ):
+        raise ValueError(f"{role} must contain finite non-null string, numeric, or Boolean labels")
+    if series.null_count():
+        raise ValueError(f"{role} must not contain null labels")
+    index_by_label: dict[tuple[type, Label], int] = {
+        _label_key(label): idx for idx, label in enumerate(class_labels)
+    }
+    raw_values = series.to_list()
+    out = np.empty(len(raw_values), dtype=np.int64)
+    for row_idx, val in enumerate(raw_values):
+        if not _is_label(val):
+            raise ValueError(f"{role} contains non-finite label {val!r}")
+        key = _label_key(val)
+        mapped = index_by_label.get(key)
+        if mapped is None:
+            raise ValueError(
+                f"{role} label {val!r} ({type(val).__name__}) is not in declared class_labels"
+            )
+        out[row_idx] = mapped
+    return _readonly(out)
+
+
+def _multiclass_prob_prediction(
+    series_list: Sequence[pl.Series],
+    *,
+    model: str,
+    columns: tuple[str, ...],
+    class_labels: tuple[Label, ...],
+    csv_input: bool,
+) -> tuple[ModelKind, NDArray[np.float64], NDArray[np.int64]]:
+    if len(columns) != len(class_labels):
+        raise ValueError(
+            f"model {model!r} provides {len(columns)} score columns, expected {len(class_labels)} "
+            f"matching class_labels"
+        )
+    cols = []
+    for series, col_name in zip(series_list, columns, strict=True):
+        arr = _finite_numeric(
+            series, role=f"model {model!r} score {col_name!r}", csv_input=csv_input
+        )
+        if np.any((arr < 0.0) | (arr > 1.0)):
+            bad = int(np.count_nonzero((arr < 0.0) | (arr > 1.0)))
+            raise ValueError(f"model {model!r}, column {col_name!r}: {bad} scores outside [0, 1]")
+        cols.append(arr)
+    prob_matrix = np.column_stack(cols)
+    row_sums = np.sum(prob_matrix, axis=1)
+    deviations = np.abs(row_sums - 1.0)
+    bad_rows = deviations > MULTICLASS_PROB_SUM_TOL
+    if np.any(bad_rows):
+        count = int(np.count_nonzero(bad_rows))
+        max_dev = float(np.max(deviations))
+        raise ValueError(
+            f"model {model!r}: {count} rows have class probabilities summing outside "
+            f"1.0 +/- {MULTICLASS_PROB_SUM_TOL:.0e} (max deviation {max_dev:.6g})"
+        )
+    # Deterministic argmax: np.argmax picks lowest declared class index on ties.
+    pred = np.asarray(np.argmax(prob_matrix, axis=1), dtype=np.int64)
+    return "multiclass_prob", _readonly(prob_matrix), _readonly(pred)
+
+
+def _multiclass_hard_prediction(
+    series: pl.Series,
+    *,
+    model: str,
+    column: str,
+    class_labels: tuple[Label, ...],
+) -> tuple[ModelKind, NDArray[np.int64]]:
+    pred = _map_labels(series, class_labels, role=f"model {model!r} column {column!r}")
+    return "multiclass_hard", pred
 
 
 def _encode_truth(
@@ -330,16 +451,30 @@ def _join_keys(left: pl.Series, right: pl.Series, model: str) -> tuple[pl.Series
 def _align(
     base_keys: pl.Series, source: pl.DataFrame, *, id_col: str, column: str, model: str
 ) -> pl.Series:
-    if column == id_col:
+    return _align_many(base_keys, source, id_col=id_col, columns=(column,), model=model)[0]
+
+
+def _align_many(
+    base_keys: pl.Series,
+    source: pl.DataFrame,
+    *,
+    id_col: str,
+    columns: tuple[str, ...],
+    model: str,
+) -> list[pl.Series]:
+    if id_col in columns:
         raise ValueError(f"model {model!r} prediction column cannot also be ID column {id_col!r}")
-    if id_col not in source or column not in source:
-        absent = [name for name in (id_col, column) if name not in source]
+    absent = [name for name in (id_col, *columns) if name not in source]
+    if absent:
         raise ValueError(f"model {model!r} is missing columns: {', '.join(absent)}")
     source_keys = source[id_col]
     _validate_unique_keys(source_keys, f"model {model!r}")
     left_key, right_key = _join_keys(base_keys, source_keys, model)
     left = left_key.to_frame()
-    right = right_key.to_frame().with_columns(source[column].alias("_prediction"))
+    aliases = [f"_prediction_{idx}" for idx in range(len(columns))]
+    right = right_key.to_frame().with_columns(
+        *(source[col].alias(alias) for col, alias in zip(columns, aliases, strict=True))
+    )
     try:
         missing = left.join(right, on="_key", how="anti").height
         extra = right.join(left, on="_key", how="anti").height
@@ -352,7 +487,7 @@ def _align(
         raise ValueError(
             f"model {model!r} ID column {id_col!r} cannot be aligned losslessly"
         ) from error
-    return joined["_prediction"]
+    return [joined[alias].alias(col) for col, alias in zip(columns, aliases, strict=True)]
 
 
 def _group_codes(series: pl.Series) -> NDArray[np.int64]:
@@ -400,7 +535,7 @@ def load_dataset(
     data: DataInput | None = None,
     *,
     y_true: str,
-    models: Mapping[str, str] | None = None,
+    models: Mapping[str, str | Sequence[str]] | None = None,
     base: DataInput | None = None,
     model_files: Mapping[str, ModelFile] | None = None,
     id_col: str | None = None,
@@ -409,15 +544,18 @@ def load_dataset(
     weight_col: str | None = None,
     exclude_cols: Sequence[str] = (),
     pos_label: Label | None = None,
+    class_labels: Sequence[Label] | None = None,
     task: TaskKind = "binary",
     splitlint_report: PathInput | None = None,
     display_name: str | None = None,
 ) -> AlignedDataset:
     """Load one table or losslessly key-align separately supplied prediction tables."""
-    if task not in ("binary", "regression"):
+    if task not in ("binary", "regression", "multiclass"):
         raise ValueError(f"unsupported task {task!r}")
-    if task == "regression" and pos_label is not None:
+    if task != "binary" and pos_label is not None:
         raise ValueError("pos_label is only valid for binary classification")
+    if task != "multiclass" and class_labels is not None:
+        raise ValueError("class_labels is only valid for multiclass classification")
     if data is not None:
         if base is not None or model_files is not None or models is None:
             raise ValueError(
@@ -462,7 +600,7 @@ def load_dataset(
             "time": time_col,
             "weight": weight_col,
         },
-        predictions={column for column, _ in specs.values()},
+        predictions={col for cols, _ in specs.values() for col in cols},
         exclude_cols=exclude_cols,
     )
     base_is_csv = _is_csv(source)
@@ -471,13 +609,20 @@ def load_dataset(
         if weight_col is not None
         else None
     )
+    ordered_classes: tuple[Label, ...] = ()
+    y_float: NDArray[np.float64] | None = None
+    y_int: NDArray[np.int64] | None = None
     if task == "regression":
         mapping = None
         y_float = _finite_numeric(frame[y_true], role="truth", csv_input=base_is_csv)
         y = _readonly(np.zeros(frame.height, dtype=np.bool_))
+    elif task == "multiclass":
+        mapping = None
+        ordered_classes = _validate_class_labels(class_labels)
+        y_int = _map_labels(frame[y_true], ordered_classes, role="truth")
+        y = _readonly(np.zeros(frame.height, dtype=np.bool_))
     else:
         mapping, y = _encode_truth(frame[y_true], pos_label)
-        y_float = None
     keys = frame[id_col] if id_col is not None else None
     if keys is not None:
         _validate_unique_keys(keys, "base")
@@ -488,29 +633,77 @@ def load_dataset(
 
     model_metadata: list[ModelMetadata] = []
     scores: dict[str, NDArray[np.float64]] = {}
+    probs: dict[str, NDArray[np.float64]] = {}
+    pred_int: dict[str, NDArray[np.int64]] = {}
     schemas: dict[str, _Schema] = {}
     base_schema: _Schema = MappingProxyType(dict(frame.schema))
     for name in names:
         if name in files:
-            model_input, column, override = files[name]
+            model_input, model_cols, override = files[name]
             assert id_col is not None and keys is not None
             model_frame = _read_frame(model_input, id_col)
-            series = _align(keys, model_frame, id_col=id_col, column=column, model=name)
+            series_list = _align_many(
+                keys, model_frame, id_col=id_col, columns=model_cols, model=name
+            )
             schemas[name] = MappingProxyType(dict(model_frame.schema))
         else:
-            column, override = specs[name]
+            model_cols, override = specs[name]
             model_input = source
-            series = frame[column]
+            series_list = [frame[col] for col in model_cols]
             schemas[name] = base_schema
+        if task != "multiclass" and len(model_cols) > 1:
+            raise ValueError(
+                f"model {name!r}: multi-column score sequences are only valid for task='multiclass'"
+            )
         if task == "regression":
             kind, scores[name] = _regression_prediction(
-                series, model=name, column=column, override=override, csv_input=_is_csv(model_input)
+                series_list[0],
+                model=name,
+                column=model_cols[0],
+                override=override,
+                csv_input=_is_csv(model_input),
             )
+            model_metadata.append(ModelMetadata(name=name, column=model_cols[0], kind=kind))
+        elif task == "multiclass":
+            if len(model_cols) > 1 or override == "multiclass_prob":
+                if override == "hard":
+                    raise ValueError(
+                        f"model {name!r}: :hard suffix is invalid with multi-column scores"
+                    )
+                kind, probs[name], pred_int[name] = _multiclass_prob_prediction(
+                    series_list,
+                    model=name,
+                    columns=model_cols,
+                    class_labels=ordered_classes,
+                    csv_input=_is_csv(model_input),
+                )
+                model_metadata.append(
+                    ModelMetadata(name=name, column=model_cols[0], kind=kind, columns=model_cols)
+                )
+            else:
+                if override == "prob":
+                    raise ValueError(
+                        f"model {name!r}: multiclass probability models require one score column "
+                        "per class in class_labels order"
+                    )
+                kind, pred_int[name] = _multiclass_hard_prediction(
+                    series_list[0],
+                    model=name,
+                    column=model_cols[0],
+                    class_labels=ordered_classes,
+                )
+                model_metadata.append(
+                    ModelMetadata(name=name, column=model_cols[0], kind=kind, columns=model_cols)
+                )
         else:
             kind, scores[name] = _prediction(
-                series, model=name, column=column, override=override, csv_input=_is_csv(model_input)
+                series_list[0],
+                model=name,
+                column=model_cols[0],
+                override=override,
+                csv_input=_is_csv(model_input),
             )
-        model_metadata.append(ModelMetadata(name=name, column=column, kind=kind))
+            model_metadata.append(ModelMetadata(name=name, column=model_cols[0], kind=kind))
 
     metadata = DatasetMetadata(
         display_name=display_name,
@@ -521,6 +714,7 @@ def load_dataset(
         task=task,
         pos_label=mapping.positive if mapping is not None else None,
         label_mapping=mapping,
+        class_labels=ordered_classes,
         model_names=names,
         models=tuple(model_metadata),
         id_col=id_col,
@@ -548,5 +742,8 @@ def load_dataset(
         base_schema=base_schema,
         model_schemas=MappingProxyType(schemas),
         y_float=y_float,
+        y_int=y_int,
+        probs=MappingProxyType(probs),
+        pred_int=MappingProxyType(pred_int),
         weights=weights,
     )

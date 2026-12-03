@@ -68,6 +68,8 @@ class TrendPeriod(Contract):
     mae: FiniteFloat | None = None
     rmse: FiniteFloat | None = None
     bias: FiniteFloat | None = None
+    accuracy: FiniteFloat | None = None
+    macro_f1: FiniteFloat | None = None
     weight_sum: FiniteFloat | None = None
 
 

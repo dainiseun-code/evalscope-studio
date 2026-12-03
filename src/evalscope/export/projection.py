@@ -12,6 +12,7 @@ import polars as pl
 from numpy.typing import NDArray
 from pydantic import JsonValue
 
+from ..config import SliceLens
 from ..evaluation import AnalysisContext
 from ..metrics.comparison import _score_bins
 from ..metrics.slice_discovery import partition
@@ -22,6 +23,8 @@ from ..models import (
     DisagreementFilter,
     EvaluationReport,
     FeatureFilter,
+    Label,
+    MulticlassConfusionFilter,
     PredicateCondition,
     PredicateNode,
     RedactedFilter,
@@ -84,6 +87,36 @@ def _pool(
             for name in context.points:
                 abs_err = np.abs(context.dataset.scores[name] - y_val)
                 buckets.append(_top(all_mask, abs_err, k))
+        elif task == "multiclass":
+            y_int = context.dataset.y_int
+            assert y_int is not None
+            k_classes = len(context.dataset.metadata.class_labels)
+            row_idx = np.arange(n_total)
+            confidence_mc: dict[str, NDArray[np.float64] | None] = {}
+            correct_mc: dict[str, Mask] = {}
+            for name in context.points:
+                pred_int = context.dataset.pred_int[name]
+                probs = context.dataset.probs.get(name)
+                confidence_mc[name] = None if probs is None else (1.0 - probs[row_idx, y_int])
+                correct_mc[name] = pred_int == y_int
+                buckets.append(_top(~correct_mc[name], confidence_mc[name], k))
+            for pair in report.comparisons:
+                a, b = pair.model_a, pair.model_b
+                for quadrant, mask in _quadrants(correct_mc[a], correct_mc[b]):
+                    conf = None
+                    if quadrant == "only_a_right":
+                        conf = confidence_mc[b]
+                    elif quadrant == "only_b_right":
+                        conf = confidence_mc[a]
+                    elif quadrant == "both_wrong":
+                        ca, cb = confidence_mc[a], confidence_mc[b]
+                        conf = cb if ca is None else ca if cb is None else np.maximum(ca, cb)
+                    buckets.append(_top(mask, conf, k))
+            for name in context.points:
+                pred_int = context.dataset.pred_int[name]
+                for i in range(k_classes):
+                    for j in range(k_classes):
+                        buckets.append(_top((y_int == i) & (pred_int == j), confidence_mc[name], k))
         else:
             confidence: dict[str, NDArray[np.float64] | None] = {}
             correct = {}
@@ -277,7 +310,9 @@ def project(
     public_chips: tuple[RowFilter | RedactedFilter, ...] = tuple(
         RedactedFilter()
         if hidden
-        and not isinstance(f, (ConfusionFilter, DisagreementFilter, DecisionFilter))
+        and not isinstance(
+            f, (ConfusionFilter, MulticlassConfusionFilter, DisagreementFilter, DecisionFilter)
+        )
         and not (isinstance(f, SliceFilter) and f.predicate in approved)
         else f
         for f in chips
@@ -334,6 +369,17 @@ def project(
                     order = np.lexsort((ordinals, -err))
                 elif context.points[name].method == "hard_label":
                     order = np.argsort(ordinals)
+                elif context.points[name].method == "multiclass_argmax":
+                    assert ds.y_int is not None
+                    y_o = ds.y_int[ordinals]
+                    wrong = ds.pred_int[name][ordinals] != y_o
+                    p_true = ds.probs[name][ordinals, y_o]
+                    confidence = np.where(wrong, 1.0 - p_true, -1.0)
+                    order = np.lexsort((ordinals, -confidence))
+                elif context.points[name].method == "multiclass_hard":
+                    assert ds.y_int is not None
+                    wrong = (ds.pred_int[name][ordinals] != ds.y_int[ordinals]).astype(np.int64)
+                    order = np.lexsort((ordinals, -wrong))
                 else:
                     truth = ds.y[ordinals]
                     wrong = context.masks[name][ordinals] != truth
@@ -379,6 +425,26 @@ def project(
                     report.confusions[name][cell],
                     members,
                 )
+    elif ds.metadata.task == "multiclass":
+        assert ds.y_int is not None
+        y_pool_int = ds.y_int[pool]
+        class_labels = ds.metadata.class_labels
+        for name in context.points:
+            pred_pool_int = ds.pred_int[name][pool]
+            correct[name] = pred_pool_int == y_pool_int
+            mc = report.multiclass_confusions[name]
+            for i, true_lbl in enumerate(class_labels):
+                for j, pred_lbl in enumerate(class_labels):
+                    add(
+                        (
+                            MulticlassConfusionFilter(
+                                model=name, true_class=true_lbl, predicted_class=pred_lbl
+                            ),
+                        ),
+                        mc.counts[i][j],
+                        (y_pool_int == i) & (pred_pool_int == j),
+                    )
+    if ds.metadata.task in ("binary", "multiclass"):
         for pair in report.comparisons:
             a, b = pair.model_a, pair.model_b
             if pair.quadrants is not None:
@@ -395,6 +461,12 @@ def project(
                     add((DisagreementFilter(a=b, b=a, quadrant=reverse),), n, members)
 
     verifications: dict[int, Mask] = {}
+    run_target_classes: dict[tuple[PredicateNode, SliceLens, int], Label | None] = {
+        (res.predicate, res.lens, res.partition_seed): run.target_class
+        for run in report.slice_runs
+        for res in run.results
+        if res.predicate is not None
+    }
     # Evaluate each frozen rule once for both eligible populations (all / verification).
     # Seeded holdout assignment is shared across models, lenses and candidates.
     for node, results in rules.items():
@@ -405,8 +477,13 @@ def project(
         positives = int(np.count_nonzero(mask & ds.y))
         all_members = mask[pool]
         for result in results:
+            t_cls = run_target_classes.get((node, result.lens, result.partition_seed))
             common = SliceFilter(
-                predicate=node, population="all", lens=result.lens, seed=result.partition_seed
+                predicate=node,
+                population="all",
+                lens=result.lens,
+                seed=result.partition_seed,
+                target_class=t_cls,
             )
             verify = common.model_copy(update={"population": "verification"})
             if (common,) in seen and (verify,) in seen:
@@ -416,9 +493,21 @@ def project(
                 count, members = positives, all_members & y
             elif result.lens == "fpr":
                 count, members = all_count - positives, all_members & ~y
+            elif result.lens == "class_error" and ds.y_int is not None and t_cls is not None:
+                cls_idx = ds.metadata.class_labels.index(t_cls)
+                cls_mask = ds.y_int == cls_idx
+                count = int(np.count_nonzero(mask & cls_mask))
+                members = all_members & cls_mask[pool]
             add((common,), count, members)
             if result.partition_seed not in verifications and pool.size:
-                target = ds.target_values if ds.metadata.task == "regression" else ds.y
+                target = (
+                    ds.target_values
+                    if ds.metadata.task == "regression"
+                    else ds.y_int
+                    if ds.metadata.task == "multiclass"
+                    else ds.y
+                )
+                assert target is not None
                 verifications[result.partition_seed] = partition(
                     target, ds.groups, result.partition_seed, task=ds.metadata.task
                 ).verification[pool]
@@ -428,13 +517,20 @@ def project(
     pairs = []
     for pair in report.comparisons:
         if hidden and pair.scatter:
-            a_sc, b_sc = ds.scores[pair.model_a], ds.scores[pair.model_b]
-            if ds.metadata.task == "regression":
-                lo = float(min(np.min(a_sc), np.min(b_sc)))
-                hi = float(max(np.max(a_sc), np.max(b_sc)))
-                bins = _score_bins(a_sc, b_sc, bounds=(lo, hi))
-            else:
+            if ds.metadata.task == "multiclass":
+                assert ds.y_int is not None
+                r_ix = np.arange(ds.y_int.size)
+                a_sc = ds.probs[pair.model_a][r_ix, ds.y_int]
+                b_sc = ds.probs[pair.model_b][r_ix, ds.y_int]
                 bins = _score_bins(a_sc, b_sc)
+            else:
+                a_sc, b_sc = ds.scores[pair.model_a], ds.scores[pair.model_b]
+                if ds.metadata.task == "regression":
+                    lo = float(min(np.min(a_sc), np.min(b_sc)))
+                    hi = float(max(np.max(a_sc), np.max(b_sc)))
+                    bins = _score_bins(a_sc, b_sc, bounds=(lo, hi))
+                else:
+                    bins = _score_bins(a_sc, b_sc)
             pair = pair.model_copy(update={"scatter": (), "score_bins": bins})
         pairs.append(pair)
     parities = (

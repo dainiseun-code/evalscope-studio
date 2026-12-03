@@ -27,9 +27,13 @@ _CLI_ERRORS = (ValueError, TypeError, OSError, pl.exceptions.PolarsError, Runtim
 Table = Annotated[Path | None, typer.Argument(help="CSV or Parquet table with truth and models.")]
 Base = Annotated[Path | None, typer.Option(help="Base CSV/Parquet for a keyed join.")]
 Truth = Annotated[str | None, typer.Option("--y-true", help="Ground-truth column.")]
-Model = Annotated[list[str] | None, typer.Option("--model", help="NAME=COL[:prob|:hard]. Repeat.")]
+Model = Annotated[
+    list[str] | None,
+    typer.Option("--model", help="NAME=COL[:prob|:hard] or NAME=C1,C2,.... Repeat."),
+]
 ModelFile = Annotated[
-    list[str] | None, typer.Option("--model-file", help="NAME=PATH:COL[:prob|:hard]. Repeat.")
+    list[str] | None,
+    typer.Option("--model-file", help="NAME=PATH:COL[:prob|:hard] or NAME=PATH:C1,C2,.... Repeat."),
 ]
 Id = Annotated[str | None, typer.Option(help="Unique ID column (required for joined inputs).")]
 Group = Annotated[str | None, typer.Option(help="Cluster ID column for grouped inference.")]
@@ -37,11 +41,17 @@ Time = Annotated[str | None, typer.Option(help="Date or timestamp column for tre
 Weight = Annotated[
     str | None, typer.Option("--weight-col", help="Nonnegative sample weight column.")
 ]
-TaskOpt = Annotated[TaskKind, typer.Option("--task", help="Evaluation task: binary or regression.")]
+TaskOpt = Annotated[
+    TaskKind, typer.Option("--task", help="Evaluation task: binary, regression, or multiclass.")
+]
 Exclude = Annotated[
     list[str] | None, typer.Option("--exclude-col", help="Exclude a feature column. Repeat.")
 ]
 PosLabel = Annotated[str | None, typer.Option(help="Positive class label, using its column type.")]
+ClassLabel = Annotated[
+    list[str] | None,
+    typer.Option("--class-label", help="Ordered multiclass label (repeat or comma-separated)."),
+]
 Badge = Annotated[Path | None, typer.Option(help="Optional companion splitlint report JSON.")]
 Cap = Annotated[int | None, typer.Option(min=0, help="Maximum embedded sample rows (default 200).")]
 Redact = Annotated[bool, typer.Option("--no-samples", help="Omit row samples and score scatter.")]
@@ -78,6 +88,7 @@ class _Inputs:
     path: Path | None
     truth: str | None
     pos_label: str | None
+    class_labels: tuple[str, ...]
     paths: tuple[Path, ...]
     options: Mapping[str, Any]
 
@@ -86,6 +97,11 @@ class _Inputs:
         if self.pos_label is not None:
             assert self.path is not None and self.truth is not None
             options["pos_label"] = _label(self.path, self.truth, self.pos_label)
+        if self.class_labels:
+            assert self.path is not None and self.truth is not None
+            options["class_labels"] = tuple(
+                _label(self.path, self.truth, item) for item in self.class_labels
+            )
         return options
 
 
@@ -102,6 +118,7 @@ def _inputs(
     weight_col: str | None,
     exclude_col: list[str] | None,
     pos_label: str | None,
+    class_label: list[str] | None,
     task: TaskKind,
     splitlint_report: Path | None,
     setup_allowed: bool,
@@ -119,16 +136,29 @@ def _inputs(
                 weight_col,
                 exclude_col,
                 pos_label,
+                class_label,
                 splitlint_report,
             )
         ):
             raise ValueError("Supply a table and --model, or --base and --model-file.")
-        return _Inputs(None, None, None, (), {})
+        return _Inputs(None, None, None, (), (), {})
     if not y_true or not y_true.strip():
         raise ValueError("--y-true is required for mapped input.")
 
-    models = _mappings(model, "--model")
+    raw_models = _mappings(model, "--model")
+    models: dict[str, str | tuple[str, ...]] = {}
+    for name, value in raw_models.items():
+        if task == "multiclass" and "," in value and not value.endswith(":hard"):
+            models[name] = tuple(part.strip() for part in value.split(","))
+        else:
+            models[name] = value
     files = _mappings(model_file, "--model-file")
+    parsed_class_labels: list[str] = []
+    for item in class_label or ():
+        if "," in item:
+            parsed_class_labels.extend(part.strip() for part in item.split(",") if part.strip())
+        elif item.strip():
+            parsed_class_labels.append(item.strip())
     paths: list[Path] = []
     options: dict[str, Any] = {
         "y_true": y_true,
@@ -157,7 +187,9 @@ def _inputs(
         options["models"] = models
     if splitlint_report is not None:
         paths.append(splitlint_report)
-    return _Inputs(base or data, y_true, pos_label, tuple(paths), options)
+    return _Inputs(
+        base or data, y_true, pos_label, tuple(parsed_class_labels), tuple(paths), options
+    )
 
 
 def _label(path: Path, column: str, raw: str) -> Label:
@@ -247,6 +279,7 @@ def open_studio(
     weight_col: Weight = None,
     exclude_col: Exclude = None,
     pos_label: PosLabel = None,
+    class_label: ClassLabel = None,
     task: TaskOpt = "binary",
     splitlint_report: Badge = None,
     max_sample_rows: Cap = None,
@@ -268,6 +301,7 @@ def open_studio(
             weight_col=weight_col,
             exclude_col=exclude_col,
             pos_label=pos_label,
+            class_label=class_label,
             task=task,
             splitlint_report=splitlint_report,
             setup_allowed=True,
@@ -314,6 +348,7 @@ def report(
     weight_col: Weight = None,
     exclude_col: Exclude = None,
     pos_label: PosLabel = None,
+    class_label: ClassLabel = None,
     task: TaskOpt = "binary",
     splitlint_report: Badge = None,
     max_sample_rows: Cap = None,
@@ -338,6 +373,7 @@ def report(
             weight_col=weight_col,
             exclude_col=exclude_col,
             pos_label=pos_label,
+            class_label=class_label,
             task=task,
             splitlint_report=splitlint_report,
             setup_allowed=False,

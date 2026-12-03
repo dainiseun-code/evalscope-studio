@@ -14,6 +14,7 @@ from ..models import (
     DatasetMetadata,
     EvaluationReport,
     Label,
+    MulticlassCalibration,
     OperatingPoint,
     PairedComparison,
     RowFilter,
@@ -25,7 +26,8 @@ Name = Annotated[str, Field(min_length=1)]
 PositiveCount = Annotated[int, Field(gt=0)]
 RoundCount = Annotated[int, Field(gt=0, le=10_000)]
 PairNames = Annotated[list[Name], Field(min_length=2, max_length=2)]
-FileSpec = Name | Annotated[list[Name], Field(min_length=2, max_length=2)]
+ModelMapping = Name | Annotated[list[Name], Field(min_length=2)]
+FileSpec = Name | Annotated[list[ModelMapping], Field(min_length=2, max_length=2)]
 ActiveView = Literal["overview", "comparison", "calibration", "slices", "explorer"]
 SnapshotFormat = Literal["html", "json", "markdown", "md"]
 RowsFormat = Literal["csv", "parquet"]
@@ -53,7 +55,7 @@ class LoadRequest(Contract):
     model_files: dict[Name, FileSpec] | None = None
     preset: Name | None = None
     y_true: Name | None = None
-    models: dict[Name, Name] | None = None
+    models: dict[Name, ModelMapping] | None = None
     id_col: Name | None = None
     group_col: Name | None = None
     time_col: Name | None = None
@@ -61,6 +63,7 @@ class LoadRequest(Contract):
     task: TaskKind = "binary"
     exclude_cols: list[Name] = Field(default_factory=list)
     pos_label: Label | None = None
+    class_labels: list[Label] | None = None
     splitlint_report: Name | None = None
     config: Annotated[EvalConfig, BeforeValidator(_json_config)] | None = None
 
@@ -81,6 +84,7 @@ class LoadRequest(Contract):
                         self.time_col,
                         self.weight_col,
                         self.pos_label,
+                        self.class_labels,
                         self.config,
                     )
                 )
@@ -109,6 +113,7 @@ class ContextRequest(Contract):
     b: Name | None = None
     pair: PairNames | None = None
     lens: SliceLens | None = None
+    target_class: Label | None = None
     retuned: bool = False
     threshold: Probability | None = None
     min_slice_support: PositiveCount | None = None
@@ -222,6 +227,7 @@ class ThresholdResponse(SolveResult):
 class CalibrationResponse(Contract):
     dataset_version: str
     calibration: Calibration
+    multiclass_calibration: MulticlassCalibration | None = None
     trends: Trends
     biases: tuple[SliceResult, ...] = ()
 
