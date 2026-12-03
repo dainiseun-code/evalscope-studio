@@ -16,10 +16,17 @@ interface Inspection {
 interface Model {
   name: string;
   column: string;
+  columns: string;
   kind: string;
   path: string;
 }
-const blankModel = (): Model => ({ name: "", column: "", kind: "", path: "" });
+const blankModel = (): Model => ({
+  name: "",
+  column: "",
+  columns: "",
+  kind: "",
+  path: "",
+});
 
 function detail(text: string) {
   try {
@@ -43,6 +50,14 @@ function positiveLabel(value: string) {
   return value;
 }
 
+function parseClassLabels(raw: string) {
+  return raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => positiveLabel(part) ?? part);
+}
+
 export function SetupScreen({
   onLoaded,
   token,
@@ -56,13 +71,16 @@ export function SetupScreen({
     { path: string } | { upload_handle: string } | null
   >(null);
   const [truth, setTruth] = useState("");
-  const [task, setTask] = useState<"binary" | "regression">("binary");
+  const [task, setTask] = useState<"binary" | "regression" | "multiclass">(
+    "binary",
+  );
   const [id, setId] = useState("");
   const [group, setGroup] = useState("");
   const [time, setTime] = useState("");
   const [weight, setWeight] = useState("");
   const [exclude, setExclude] = useState<string[]>([]);
   const [pos, setPos] = useState("");
+  const [classLabelsText, setClassLabelsText] = useState("");
   const [joined, setJoined] = useState(false);
   const [models, setModels] = useState<Model[]>([blankModel()]);
   const [busy, setBusy] = useState("");
@@ -137,6 +155,7 @@ export function SetupScreen({
       setWeight("");
       setExclude([]);
       setPos("");
+      setClassLabelsText("");
       setJoined(false);
       setModels(
         predictions.length
@@ -168,13 +187,69 @@ export function SetupScreen({
           "Select the shared ID column to join prediction files.",
         );
       const names = models.map((m) => m.name.trim());
+      if (names.some((n) => !n))
+        throw new Error("Complete every model name before loading.");
+      if (new Set(names).size !== names.length)
+        throw new Error("Give each model a distinct name.");
+
+      if (task === "multiclass") {
+        const parsedLabels = parseClassLabels(classLabelsText);
+        if (parsedLabels.length < 2)
+          throw new Error(
+            "Enter at least 2 ordered class labels separated by commas.",
+          );
+        const mcEntries = models.map((m, i) => {
+          const isProb =
+            m.kind === "multiclass_prob" ||
+            (!m.kind && m.columns.trim().includes(","));
+          if (joined && !m.path.trim())
+            throw new Error("Provide a prediction file path for every model.");
+          if (isProb) {
+            const cols = m.columns
+              .split(",")
+              .map((c) => c.trim())
+              .filter(Boolean);
+            if (cols.length !== parsedLabels.length)
+              throw new Error(
+                `Model ${names[i]}: enter ${parsedLabels.length} probability columns matching class_labels order.`,
+              );
+            return [
+              names[i],
+              joined ? [m.path.trim(), cols] : cols,
+            ] as const;
+          }
+          if (!m.column.trim())
+            throw new Error(
+              `Model ${names[i]}: select a predicted class column.`,
+            );
+          const colSpec = `${m.column.trim()}:hard`;
+          return [
+            names[i],
+            joined ? [m.path.trim(), colSpec] : colSpec,
+          ] as const;
+        });
+        const specs = Object.fromEntries(mcEntries);
+        await post("load", {
+          ...(joined && "path" in source
+            ? { base: source.path, model_files: specs }
+            : { ...source, models: specs }),
+          task: "multiclass",
+          class_labels: parsedLabels,
+          y_true: truth,
+          id_col: id || undefined,
+          group_col: group || undefined,
+          time_col: time || undefined,
+          weight_col: weight || undefined,
+          exclude_cols: exclude,
+        });
+        onLoaded();
+        return;
+      }
+
       if (
-        names.some((n) => !n) ||
         models.some((m) => !m.column.trim() || (joined && !m.path.trim()))
       )
         throw new Error("Complete every model mapping before loading.");
-      if (new Set(names).size !== names.length)
-        throw new Error("Give each model a distinct name.");
       const specs = Object.fromEntries(
         models.map((m, i) => [
           names[i],
@@ -421,11 +496,14 @@ export function SetupScreen({
                     aria-label="Task"
                     value={task}
                     onChange={(e) =>
-                      setTask(e.target.value as "binary" | "regression")
+                      setTask(
+                        e.target.value as "binary" | "regression" | "multiclass",
+                      )
                     }
                   >
                     <option value="binary">Binary classification</option>
                     <option value="regression">Regression</option>
+                    <option value="multiclass">Multiclass classification</option>
                   </select>
                 </label>
                 {column("Ground truth", truth, setTruth, "truth")}
@@ -447,6 +525,23 @@ export function SetupScreen({
                   <p className="detail">
                     Enter the positive class for other labels. Use quotes for
                     numeric-looking text, such as "01".
+                  </p>
+                </>
+              )}
+              {task === "multiclass" && (
+                <>
+                  <label>
+                    Ordered class labels (comma-separated)
+                    <input
+                      aria-label="Ordered class labels"
+                      value={classLabelsText}
+                      onChange={(e) => setClassLabelsText(e.target.value)}
+                      placeholder="e.g. low, medium, high"
+                    />
+                  </label>
+                  <p className="detail">
+                    Declared order determines tie-breaking and probability column
+                    alignment. Use quotes for numeric-looking strings.
                   </p>
                 </>
               )}
@@ -491,42 +586,105 @@ export function SetupScreen({
                       onChange={(e) => update(i, "name", e.target.value)}
                     />
                   </label>
-                  {joined ? (
+                  {task === "multiclass" ? (
                     <>
                       <label>
-                        Prediction file {i + 1}
-                        <input
-                          value={m.path}
-                          onChange={(e) => update(i, "path", e.target.value)}
-                        />
+                        Prediction kind {i + 1}
+                        <select
+                          value={m.kind || "multiclass_prob"}
+                          onChange={(e) => update(i, "kind", e.target.value)}
+                        >
+                          <option value="multiclass_prob">
+                            Per-class probabilities (in class order)
+                          </option>
+                          <option value="multiclass_hard">
+                            Hard class label column
+                          </option>
+                        </select>
                       </label>
-                      <label>
-                        Prediction column {i + 1}
-                        <input
-                          value={m.column}
-                          onChange={(e) => update(i, "column", e.target.value)}
-                        />
-                      </label>
+                      {joined && (
+                        <label>
+                          Prediction file {i + 1}
+                          <input
+                            value={m.path}
+                            onChange={(e) => update(i, "path", e.target.value)}
+                          />
+                        </label>
+                      )}
+                      {(m.kind || "multiclass_prob") === "multiclass_prob" ? (
+                        <label>
+                          Score columns {i + 1} (comma-separated)
+                          <input
+                            value={m.columns}
+                            onChange={(e) =>
+                              update(i, "columns", e.target.value)
+                            }
+                            placeholder="p_a, p_b, p_c"
+                          />
+                        </label>
+                      ) : joined ? (
+                        <label>
+                          Prediction column {i + 1}
+                          <input
+                            value={m.column}
+                            onChange={(e) =>
+                              update(i, "column", e.target.value)
+                            }
+                          />
+                        </label>
+                      ) : (
+                        column(
+                          `Prediction column ${i + 1}`,
+                          m.column,
+                          (v) => update(i, "column", v),
+                          "prediction",
+                        )
+                      )}
                     </>
                   ) : (
-                    column(
-                      `Prediction column ${i + 1}`,
-                      m.column,
-                      (v) => update(i, "column", v),
-                      "prediction",
-                    )
+                    <>
+                      {joined ? (
+                        <>
+                          <label>
+                            Prediction file {i + 1}
+                            <input
+                              value={m.path}
+                              onChange={(e) =>
+                                update(i, "path", e.target.value)
+                              }
+                            />
+                          </label>
+                          <label>
+                            Prediction column {i + 1}
+                            <input
+                              value={m.column}
+                              onChange={(e) =>
+                                update(i, "column", e.target.value)
+                              }
+                            />
+                          </label>
+                        </>
+                      ) : (
+                        column(
+                          `Prediction column ${i + 1}`,
+                          m.column,
+                          (v) => update(i, "column", v),
+                          "prediction",
+                        )
+                      )}
+                      <label>
+                        Prediction kind {i + 1}
+                        <select
+                          value={m.kind}
+                          onChange={(e) => update(i, "kind", e.target.value)}
+                        >
+                          <option value="">Infer from full data</option>
+                          <option value="prob">Probability</option>
+                          <option value="hard">Hard label</option>
+                        </select>
+                      </label>
+                    </>
                   )}
-                  <label>
-                    Prediction kind {i + 1}
-                    <select
-                      value={m.kind}
-                      onChange={(e) => update(i, "kind", e.target.value)}
-                    >
-                      <option value="">Infer from full data</option>
-                      <option value="prob">Probability</option>
-                      <option value="hard">Hard label</option>
-                    </select>
-                  </label>
                   {models.length > 1 && (
                     <div className="finding-actions">
                       <button

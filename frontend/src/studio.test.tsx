@@ -46,7 +46,7 @@ test("empty, corrupt and unsupported snapshots are distinct", async () => {
     "unreadable",
   );
   await expect(
-    new SnapshotClient(() => '{"schema_version":"2.0"}').load(),
+    new SnapshotClient(() => '{"schema_version":"3.0"}').load(),
   ).rejects.toThrow("Unsupported");
 });
 test("explicit unsupported nested report versions fail even under a supported envelope", async () => {

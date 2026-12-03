@@ -1,5 +1,20 @@
+export type ScalarLabel = string | number | boolean;
 export type Quadrant = "TP" | "FP" | "TN" | "FN";
 export type Confusion = Partial<Record<Quadrant, number>>;
+export interface MulticlassConfusion {
+  labels: ScalarLabel[];
+  counts: number[][];
+}
+export interface PerClassMetrics {
+  label: ScalarLabel;
+  support: number;
+  weighted_support?: number | null;
+  metrics: Record<string, Estimate>;
+}
+export interface MulticlassCalibration {
+  confidence?: Calibration | null;
+  ovr?: Record<string, Calibration>;
+}
 export interface UpstreamSummary {
   schema_version?: string | null;
   tool_version?: string | null;
@@ -13,9 +28,14 @@ export interface DatasetMetadata {
   row_count?: number;
   provenance_note?: string;
   upstream?: UpstreamSummary | null;
-  task?: "binary" | "regression";
+  task?: "binary" | "regression" | "multiclass";
+  class_labels?: ScalarLabel[];
   weight_col?: string | null;
-  models?: { name: string; kind: "prob" | "hard" | "continuous" }[];
+  models?: {
+    name: string;
+    kind: "prob" | "hard" | "continuous" | "multiclass_prob" | "multiclass_hard";
+    columns?: string[];
+  }[];
   model_names?: string[];
 }
 export interface Estimate {
@@ -113,6 +133,8 @@ export interface TrendPeriod {
   mae?: number | null;
   rmse?: number | null;
   bias?: number | null;
+  accuracy?: number | null;
+  macro_f1?: number | null;
   weight_sum?: number | null;
 }
 export interface ParitySummary {
@@ -138,7 +160,8 @@ export interface Overview {
   residual_qq?: Record<string, ResidualQQ>;
   privacy?: { redacted: boolean; sample_cap?: number };
   config?: {
-    task?: "binary" | "regression";
+    task?: "binary" | "regression" | "multiclass";
+    target_class?: ScalarLabel | null;
     min_verification_groups?: number;
     inference_rounds?: number;
     interval_level?: number;
@@ -156,6 +179,9 @@ export interface Overview {
   };
   metadata?: DatasetMetadata | null;
   confusions?: Record<string, Confusion>;
+  multiclass_confusions?: Record<string, MulticlassConfusion>;
+  per_class?: Record<string, PerClassMetrics[]>;
+  multiclass_calibration?: Record<string, MulticlassCalibration>;
   operating_points?: Record<string, Point>;
   leaderboard?: Record<string, Record<string, Estimate>>;
   sweeps?: Record<string, SweepPoint[]>;

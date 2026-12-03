@@ -1,4 +1,4 @@
-import type { Estimate, Point } from "./contracts";
+import type { Estimate, Point, ScalarLabel } from "./contracts";
 
 export type SliceLens =
   | "overall_error"
@@ -9,7 +9,8 @@ export type SliceLens =
   | "model_b_regression"
   | "abs_error"
   | "sq_error"
-  | "signed_residual";
+  | "signed_residual"
+  | "class_error";
 export const lensNames: Record<SliceLens, string> = {
   overall_error: "Overall error",
   fnr: "False negative rate",
@@ -20,6 +21,7 @@ export const lensNames: Record<SliceLens, string> = {
   abs_error: "Absolute error",
   sq_error: "Squared error",
   signed_residual: "Signed residual",
+  class_error: "Class error",
 };
 export const binaryLenses: SliceLens[] = [
   "overall_error",
@@ -33,6 +35,13 @@ export const regressionLenses: SliceLens[] = [
   "abs_error",
   "sq_error",
   "signed_residual",
+  "model_b_regression",
+];
+export const multiclassLenses: SliceLens[] = [
+  "overall_error",
+  "class_error",
+  "brier",
+  "log_loss",
   "model_b_regression",
 ];
 type Literal = string | number | boolean | null;
@@ -76,6 +85,7 @@ export interface SliceRun {
   model: string;
   lens: SliceLens;
   pair?: [string, string] | null;
+  target_class?: ScalarLabel | null;
   partition_id: string;
   seed: number;
   discovery_rows: number;
@@ -99,6 +109,7 @@ export interface SliceInspection {
   model: string;
   lens: SliceLens;
   pair?: [string, string] | null;
+  target_class?: ScalarLabel | null;
   scope: "verification" | "all";
   predicate: Predicate;
   label: string;

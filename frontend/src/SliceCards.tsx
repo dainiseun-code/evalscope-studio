@@ -225,6 +225,7 @@ export function SliceCards({
       model: run.model,
       lens: run.lens,
       pair: run.pair,
+      target_class: run.target_class,
       scope,
       predicate: r.predicate,
       label: r.label,
@@ -243,9 +244,11 @@ export function SliceCards({
           ? "Eligible denominator: observed positives in each partition."
           : run.lens === "fpr"
             ? "Eligible denominator: observed negatives in each partition."
-            : run.lens === "model_b_regression"
-              ? "Eligible denominator: all rows in each partition. A regression means A was correct and B was wrong."
-              : "Eligible denominator: all rows in each partition."}
+            : run.lens === "class_error"
+              ? `Eligible denominator: rows with true class ${String(run.target_class ?? "selected")} in each partition.`
+              : run.lens === "model_b_regression"
+                ? "Eligible denominator: all rows in each partition. A regression means A was correct and B was wrong."
+                : "Eligible denominator: all rows in each partition."}
       </p>
       <details>
         <summary>Partition &amp; search settings</summary>

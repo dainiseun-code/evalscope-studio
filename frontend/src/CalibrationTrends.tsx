@@ -171,6 +171,13 @@ const regressionMetrics = [
   "rmse",
   "bias",
 ] as const satisfies readonly (keyof TrendPeriod)[];
+const multiclassMetrics = [
+  "accuracy",
+  "macro_f1",
+  "mean_score",
+  "roc_auc",
+  "average_precision",
+] as const satisfies readonly (keyof TrendPeriod)[];
 export function CalibrationTrends({
   report,
   controlled,
@@ -181,17 +188,29 @@ export function CalibrationTrends({
   biases?: import("./api/liveTypes").Routes["calibration"]["biases"];
 }) {
   const names = modelNames(report);
-  const isRegression = report.metadata?.task === "regression";
-  const metrics = isRegression ? regressionMetrics : binaryMetrics;
+  const task = report.metadata?.task;
+  const isRegression = task === "regression";
+  const isMulticlass = task === "multiclass";
+  const metrics = isRegression
+    ? regressionMetrics
+    : isMulticlass
+      ? multiclassMetrics
+      : binaryMetrics;
   const [selection, setSelection] = useState(names[0] ?? "");
   const [localStrategy, setStrategy] = useState<"uniform" | "quantile">(
     "uniform",
   );
+  const [mcTarget, setMcTarget] = useState<string>("__confidence__");
   const strategy = controlled?.strategy ?? localStrategy;
   const model =
     controlled?.model ?? (names.includes(selection) ? selection : names[0]);
-  const data = report.calibration?.[model]?.[strategy],
-    trend = report.trends?.[model],
+  const mcCal = model ? report.multiclass_calibration?.[model] : undefined;
+  const data = isMulticlass
+    ? mcTarget === "__confidence__"
+      ? (mcCal?.confidence ?? report.calibration?.[model]?.[strategy])
+      : mcCal?.ovr?.[mcTarget]
+    : report.calibration?.[model]?.[strategy];
+  const trend = report.trends?.[model],
     periods = trend?.periods ?? [];
   return (
     <div className="view-stack">
@@ -199,39 +218,62 @@ export function CalibrationTrends({
         <>
           <section>
             <h2>Calibration &amp; trends</h2>
-            {!controlled && (
-              <div className="flex flex-wrap items-end gap-4">
+            <div className="flex flex-wrap items-end gap-4">
+              {!controlled && (
+                <>
+                  <label>
+                    Model
+                    <select
+                      aria-label="Model"
+                      value={model ?? ""}
+                      onChange={(e) => setSelection(e.target.value)}
+                    >
+                      {names.map((n) => (
+                        <option key={n}>{n}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Bin strategy
+                    <select
+                      aria-label="Bin strategy"
+                      value={strategy}
+                      onChange={(e) =>
+                        setStrategy(e.target.value as typeof strategy)
+                      }
+                    >
+                      <option value="uniform">Uniform width</option>
+                      <option value="quantile">Quantiles</option>
+                    </select>
+                  </label>
+                </>
+              )}
+              {isMulticlass && mcCal && (
                 <label>
-                  Model
+                  Reliability target
                   <select
-                    aria-label="Model"
-                    value={model ?? ""}
-                    onChange={(e) => setSelection(e.target.value)}
+                    aria-label="Reliability target"
+                    value={mcTarget}
+                    onChange={(e) => setMcTarget(e.target.value)}
                   >
-                    {names.map((n) => (
-                      <option key={n}>{n}</option>
+                    <option value="__confidence__">
+                      Confidence (max probability)
+                    </option>
+                    {(report.metadata?.class_labels ?? []).map((lbl) => (
+                      <option key={String(lbl)} value={String(lbl)}>
+                        Class OvR: {String(lbl)}
+                      </option>
                     ))}
                   </select>
                 </label>
-                <label>
-                  Bin strategy
-                  <select
-                    aria-label="Bin strategy"
-                    value={strategy}
-                    onChange={(e) => setStrategy(e.target.value as typeof strategy)}
-                  >
-                    <option value="uniform">Uniform width</option>
-                    <option value="quantile">Quantiles</option>
-                  </select>
-                </label>
-              </div>
-            )}
+              )}
+            </div>
             <p>
               Population aggregates · Captured:{" "}
               {pointLabel(report.operating_points?.[model])}
             </p>
             <Reliability
-              data={data}
+              data={data ?? undefined}
               threshold={report.operating_points?.[model]?.threshold}
             />
           </section>

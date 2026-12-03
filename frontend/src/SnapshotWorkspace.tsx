@@ -1,5 +1,10 @@
 import { useMemo, useState } from "react";
-import { modelNames, type Overview, type Quadrant } from "./api/contracts";
+import {
+  modelNames,
+  type Overview,
+  type Quadrant,
+  type ScalarLabel,
+} from "./api/contracts";
 import {
   isRedacted,
   resolveCohort,
@@ -16,12 +21,14 @@ import type {
 import {
   binaryLenses,
   lensNames,
+  multiclassLenses,
   regressionLenses,
   type SliceInspection,
   type SliceLens,
 } from "./api/slices";
 import type { View } from "./api/liveTypes";
 import { ChipBar, RowTable } from "./ExplorerParts";
+import type { MulticlassCell } from "./ConfusionMatrix";
 import { OverviewView } from "./OverviewView";
 import { ComparisonView } from "./ComparisonView";
 import { CalibrationTrends } from "./CalibrationTrends";
@@ -271,7 +278,15 @@ export function SnapshotWorkspace({
   reportJSON: () => string;
 }) {
   const names = modelNames(report),
-    isRegression = report.metadata?.task === "regression",
+    task = report.metadata?.task,
+    isRegression = task === "regression",
+    isMulticlass = task === "multiclass",
+    classLabels = report.metadata?.class_labels ?? [],
+    taskLenses = isRegression
+      ? regressionLenses
+      : isMulticlass
+        ? multiclassLenses
+        : binaryLenses,
     savedPair = state.pair ?? report.config?.default_pair;
   const [view, setView] = useState<View | "explorer">(
     state.active_view && Object.hasOwn(titles, state.active_view)
@@ -292,6 +307,9 @@ export function SnapshotWorkspace({
   );
   const [lens, setLens] = useState<SliceLens>(
     state.lens ?? report.config?.slice_lens ?? "overall_error",
+  );
+  const [targetClass, setTargetClass] = useState<ScalarLabel | null>(
+    state.target_class ?? report.config?.target_class ?? classLabels[0] ?? null,
   );
   const [strategy, setStrategy] = useState<"uniform" | "quantile">(
     state.calibration_strategy ?? "uniform",
@@ -323,6 +341,21 @@ export function SnapshotWorkspace({
       c.filter.kind === "confusion" ? [[c.filter.model, c.filter.cell]] : [],
     ),
   );
+  const mcConf: Record<string, MulticlassCell> = Object.fromEntries(
+    chips.flatMap((c) =>
+      c.filter.kind === "multiclass_confusion"
+        ? [
+            [
+              c.filter.model,
+              {
+                trueClass: c.filter.true_class,
+                predictedClass: c.filter.predicted_class,
+              },
+            ],
+          ]
+        : [],
+    ),
+  );
   const chosen = chips.find((c) => c.filter.kind === "disagreement")?.filter;
   const selectConf = (m: string, cell: Quadrant | null) => {
     const id = `confusion:${m}`;
@@ -330,6 +363,26 @@ export function SnapshotWorkspace({
       id,
       cell
         ? { ...toChip({ kind: "confusion", model: m, cell }, 0), id }
+        : undefined,
+    );
+  };
+  const selectMcConf = (m: string, cell: MulticlassCell | null) => {
+    const id = `multiclass_confusion:${m}`;
+    update(
+      id,
+      cell
+        ? {
+            ...toChip(
+              {
+                kind: "multiclass_confusion",
+                model: m,
+                true_class: cell.trueClass,
+                predicted_class: cell.predictedClass,
+              },
+              0,
+            ),
+            id,
+          }
         : undefined,
     );
   };
@@ -355,6 +408,9 @@ export function SnapshotWorkspace({
                 predicate: s.predicate,
                 population: s.scope,
                 seed: s.seed,
+                ...(s.target_class != null
+                  ? { target_class: s.target_class }
+                  : {}),
               },
             },
           ]
@@ -366,7 +422,10 @@ export function SnapshotWorkspace({
       (r) =>
         r.lens === lens &&
         (r.lens !== "model_b_regression" ||
-          (r.pair?.[0] === pair[0] && r.pair?.[1] === pair[1])),
+          (r.pair?.[0] === pair[0] && r.pair?.[1] === pair[1])) &&
+        (r.lens !== "class_error" ||
+          targetClass == null ||
+          r.target_class === targetClass),
     );
   const exactState = () => {
     setEpoch((e) => e + 1);
@@ -374,6 +433,12 @@ export function SnapshotWorkspace({
     setModel(state.active_model ?? report.config?.active_model ?? names[0]);
     setPair(savedPair ?? [names[0], names[1]]);
     setLens(state.lens ?? report.config?.slice_lens ?? "overall_error");
+    setTargetClass(
+      state.target_class ??
+        report.config?.target_class ??
+        classLabels[0] ??
+        null,
+    );
     setStrategy(state.calibration_strategy ?? "uniform");
     setChips(savedFilters(state).map(toChip));
     setSort(state.sort_by ?? null);
@@ -512,7 +577,9 @@ export function SnapshotWorkspace({
             document.getElementById("error-explorer")?.focus();
           }}
           onCell={selectConf}
+          onMulticlassCell={selectMcConf}
           selected={conf}
+          selectedMulticlass={mcConf}
         />
       )}
       {view === "calibration" && (
@@ -586,7 +653,7 @@ export function SnapshotWorkspace({
                   value={lens}
                   onChange={(e) => setLens(e.target.value as SliceLens)}
                 >
-                  {(isRegression ? regressionLenses : binaryLenses).map((k) => (
+                  {taskLenses.map((k) => (
                     <option
                       key={k}
                       value={k}
@@ -597,6 +664,27 @@ export function SnapshotWorkspace({
                   ))}
                 </select>
               </label>
+              {isMulticlass && lens === "class_error" && classLabels.length > 0 && (
+                <label>
+                  Target class
+                  <select
+                    aria-label="Target class"
+                    value={String(targetClass ?? classLabels[0])}
+                    onChange={(e) => {
+                      const chosenCls = classLabels.find(
+                        (lbl) => String(lbl) === e.target.value,
+                      );
+                      setTargetClass(chosenCls ?? classLabels[0]);
+                    }}
+                  >
+                    {classLabels.map((lbl) => (
+                      <option key={String(lbl)} value={String(lbl)}>
+                        {String(lbl)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
             {run ? (
               <SliceCards

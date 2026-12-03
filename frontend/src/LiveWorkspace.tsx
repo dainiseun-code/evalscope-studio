@@ -4,6 +4,7 @@ import {
   type Overview,
   type Point,
   type Quadrant,
+  type ScalarLabel,
 } from "./api/contracts";
 import type {
   Chip,
@@ -15,10 +16,12 @@ import type {
 import {
   binaryLenses,
   lensNames,
+  multiclassLenses,
   regressionLenses,
   type SliceInspection,
   type SliceLens,
 } from "./api/slices";
+import type { MulticlassCell } from "./ConfusionMatrix";
 import { ChipBar, ErrorExplorer } from "./ErrorExplorer";
 import { ThresholdControls } from "./ThresholdControls";
 import { OverviewView } from "./OverviewView";
@@ -124,7 +127,14 @@ export function LiveWorkspace({
   const names = modelNames(initial),
     cfg = initial.config,
     meta = initial.metadata ?? {},
-    isRegression = meta.task === "regression";
+    isRegression = meta.task === "regression",
+    isMulticlass = meta.task === "multiclass",
+    classLabels = meta.class_labels ?? [],
+    taskLenses = isRegression
+      ? regressionLenses
+      : isMulticlass
+        ? multiclassLenses
+        : binaryLenses;
   const [view, setView] = useState<View>("overview");
   const [model, setModel] = useState(cfg?.active_model ?? names[0]),
     [pair, setPair] = useState<[string, string]>(
@@ -141,6 +151,9 @@ export function LiveWorkspace({
       isRegression && (!cfg?.slice_lens || cfg.slice_lens === "overall_error")
         ? "abs_error"
         : (cfg?.slice_lens ?? "overall_error"),
+    ),
+    [targetClass, setTargetClass] = useState<ScalarLabel | null>(
+      cfg?.target_class ?? classLabels[0] ?? null,
     ),
     [min, setMin] = useState(cfg?.min_slice_support ?? 50),
     [depth, setDepth] = useState(cfg?.max_slice_depth ?? 3);
@@ -164,6 +177,9 @@ export function LiveWorkspace({
     points,
     costs,
     lens,
+    ...(isMulticlass && lens === "class_error" && targetClass != null
+      ? { target_class: targetClass }
+      : {}),
     min_slice_support: min,
     max_slice_depth: depth,
     retuned,
@@ -210,12 +226,28 @@ export function LiveWorkspace({
         population: s.scope,
         lens: s.lens,
         seed: s.seed,
+        ...(s.target_class != null ? { target_class: s.target_class } : {}),
       },
     });
   };
   const confusions = Object.fromEntries(
     chips.flatMap((c) =>
       c.filter.kind === "confusion" ? [[c.filter.model, c.filter.cell]] : [],
+    ),
+  );
+  const mcConfusions: Record<string, MulticlassCell> = Object.fromEntries(
+    chips.flatMap((c) =>
+      c.filter.kind === "multiclass_confusion"
+        ? [
+            [
+              c.filter.model,
+              {
+                trueClass: c.filter.true_class,
+                predictedClass: c.filter.predicted_class,
+              },
+            ],
+          ]
+        : [],
     ),
   );
   const dc = chips.find((c) => c.filter.kind === "disagreement")?.filter;
@@ -229,6 +261,25 @@ export function LiveWorkspace({
             id,
             label: `${m}: ${cell}`,
             filter: { kind: "confusion", model: m, cell },
+          }
+        : undefined,
+    );
+  };
+  const selectMcCell = (m: string, cell: MulticlassCell | null) => {
+    if (cell) setModel(m);
+    const id = `multiclass_confusion:${m}`;
+    update(
+      id,
+      cell
+        ? {
+            id,
+            label: `${m}: true ${String(cell.trueClass)} → pred ${String(cell.predictedClass)}`,
+            filter: {
+              kind: "multiclass_confusion",
+              model: m,
+              true_class: cell.trueClass,
+              predicted_class: cell.predictedClass,
+            },
           }
         : undefined,
     );
@@ -349,7 +400,7 @@ export function LiveWorkspace({
       </div>
       {view === "overview" && (
         <>
-          {!isRegression && (
+          {!isRegression && !isMulticlass && (
             <ThresholdControls
               api={api}
               initial={initial}
@@ -375,7 +426,9 @@ export function LiveWorkspace({
                 document.getElementById("error-explorer")?.focus();
               }}
               onCell={selectCell}
+              onMulticlassCell={selectMcCell}
               selected={confusions}
+              selectedMulticlass={mcConfusions}
               live
             />
           ) : (
@@ -425,6 +478,9 @@ export function LiveWorkspace({
               report={{
                 ...base,
                 calibration: { [model]: { [strategy]: ca.data.calibration } },
+                multiclass_calibration: ca.data.multiclass_calibration
+                  ? { [model]: ca.data.multiclass_calibration }
+                  : undefined,
                 trends: { [model]: ca.data.trends },
               }}
               controlled={{ model, strategy }}
@@ -486,7 +542,7 @@ export function LiveWorkspace({
                     setRetuned(true);
                   }}
                 >
-                  {(isRegression ? regressionLenses : binaryLenses).map((k) => (
+                  {taskLenses.map((k) => (
                     <option
                       key={k}
                       value={k}
@@ -497,6 +553,29 @@ export function LiveWorkspace({
                   ))}
                 </select>
               </label>
+              {isMulticlass && lens === "class_error" && classLabels.length > 0 && (
+                <label>
+                  Target class
+                  <select
+                    aria-label="Target class"
+                    value={String(targetClass ?? classLabels[0])}
+                    onChange={(e) => {
+                      const chosen = classLabels.find(
+                        (lbl) => String(lbl) === e.target.value,
+                      );
+                      setTargetClass(chosen ?? classLabels[0]);
+                      update("slice");
+                      setRetuned(true);
+                    }}
+                  >
+                    {classLabels.map((lbl) => (
+                      <option key={String(lbl)} value={String(lbl)}>
+                        {String(lbl)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label>
                 Minimum eligible support
                 <input

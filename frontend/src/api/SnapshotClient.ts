@@ -4,7 +4,7 @@ import { isRedacted, resolveCohort } from "./snapshotCohorts";
 import { parse, stringify } from "lossless-json";
 import { parseDisplayJSON } from "./displayJson";
 
-const SUPPORTED_VERSIONS = new Set(["1.0", "1.1"]);
+const SUPPORTED_VERSIONS = new Set(["1.0", "1.1", "2.0"]);
 type Envelope = {
   schema_version?: string;
   report?: Overview | null;

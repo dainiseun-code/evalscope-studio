@@ -1,4 +1,4 @@
-import type { Point } from "./contracts";
+import type { Point, ScalarLabel } from "./contracts";
 import type { Rows, RowFilter, View } from "./liveTypes";
 import type { SliceLens, Predicate } from "./slices";
 export type SavedFilter =
@@ -12,6 +12,7 @@ export interface SnapshotState {
   matched?: number | null;
   operating_points?: Record<string, Point>;
   lens?: SliceLens;
+  target_class?: ScalarLabel | null;
   sort_by?: string | null;
   descending?: boolean;
   retuned?: boolean;

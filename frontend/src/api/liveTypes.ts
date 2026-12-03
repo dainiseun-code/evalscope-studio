@@ -1,9 +1,11 @@
 import type {
   Calibration,
+  MulticlassCalibration,
   Overview,
   PairedComparison,
   Point,
   Quadrant,
+  ScalarLabel,
   VerdictCell,
 } from "./contracts";
 import type { Predicate, SliceLens, SliceRun } from "./slices";
@@ -13,6 +15,12 @@ export type Costs = { tp: number; fp: number; fn: number; tn: number };
 export type RowFilter =
   | { kind: "decision"; model: string; positive: boolean }
   | { kind: "confusion"; model: string; cell: Quadrant }
+  | {
+      kind: "multiclass_confusion";
+      model: string;
+      true_class: ScalarLabel;
+      predicted_class: ScalarLabel;
+    }
   | { kind: "disagreement"; a: string; b: string; quadrant: VerdictCell }
   | {
       kind: "slice";
@@ -23,6 +31,7 @@ export type RowFilter =
       model?: string;
       a?: string;
       b?: string;
+      target_class?: ScalarLabel | null;
     }
   | { kind: "feature"; predicate: Predicate }
   | { kind: "search"; text: string; columns?: string[] };
@@ -50,6 +59,7 @@ export type Routes = {
   "threshold/solve": { point?: Point | null; reason?: string | null };
   calibration: {
     calibration: Calibration;
+    multiclass_calibration?: MulticlassCalibration | null;
     trends: NonNullable<Overview["trends"]>[string];
     biases?: (import("./slices").SliceResult & {
       lens: SliceLens;

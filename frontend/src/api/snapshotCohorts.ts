@@ -62,6 +62,12 @@ export function toChip(f: SavedFilter, i: number): SavedChip {
         label: `${f.model}: ${f.cell}`,
         filter: f,
       };
+    case "multiclass_confusion":
+      return {
+        id: `multiclass_confusion:${f.model}`,
+        label: `${f.model}: true ${String(f.true_class)} → pred ${String(f.predicted_class)}`,
+        filter: f,
+      };
     case "disagreement":
       return {
         id: "pair",
@@ -71,7 +77,7 @@ export function toChip(f: SavedFilter, i: number): SavedChip {
     case "slice":
       return {
         id: `slice:${i}`,
-        label: `${f.population} · ${f.lens.replaceAll("_", " ")}: ${describe(f.predicate)}`,
+        label: `${f.population} · ${f.lens.replaceAll("_", " ")}${f.target_class != null ? ` (${String(f.target_class)})` : ""}: ${describe(f.predicate)}`,
         filter: f,
       };
     case "feature":

@@ -1,10 +1,15 @@
 import { useMemo, useState } from "react";
-import { ConfusionMatrix } from "./ConfusionMatrix";
+import {
+  ConfusionMatrix,
+  MulticlassConfusionMatrix,
+  type MulticlassCell,
+} from "./ConfusionMatrix";
 import { Leaderboard } from "./Leaderboard";
 import { PopulationChart, fmt } from "./PopulationChart";
 import {
   modelNames,
   type Confusion,
+  type Estimate,
   type Overview,
   type Point,
   type Quadrant,
@@ -14,6 +19,9 @@ import {
 export function pointLabel(p?: Point) {
   if (!p) return "Captured operating point (details unavailable)";
   if (p.method === "continuous") return "Continuous regression · prediction − truth";
+  if (p.method === "multiclass_argmax")
+    return "Argmax (lowest class index tie-break)";
+  if (p.method === "multiclass_hard") return "Supplied hard class labels";
   const label =
     p.method === "capacity"
       ? `Top ${fmt(p.capacity_rows)} rows${p.cutoff != null ? ` · cutoff ${p.cutoff}` : ""} · ties by ${p.tie_rule?.replaceAll("_", " ") ?? "recorded policy"}`
@@ -183,26 +191,122 @@ export function ModelPoint({
 export function OverviewView({
   report,
   onCell,
+  onMulticlassCell,
   selected,
+  selectedMulticlass,
   live,
   activeModel,
   onInspectAlerts,
 }: {
   report: Overview;
   onCell?: (model: string, cell: Quadrant | null) => void;
+  onMulticlassCell?: (model: string, cell: MulticlassCell | null) => void;
   selected?: Record<string, Quadrant>;
+  selectedMulticlass?: Record<string, MulticlassCell>;
   live?: boolean;
   activeModel?: string;
   onInspectAlerts?: (model: string) => void;
 }) {
   const names = modelNames(report),
-    isRegression = report.metadata?.task === "regression",
+    task = report.metadata?.task,
+    isRegression = task === "regression",
+    isMulticlass = task === "multiclass",
     selectedModel = activeModel && names.includes(activeModel) ? activeModel : names[0],
     parity = selectedModel ? report.parity?.[selectedModel] : undefined,
     qq = selectedModel ? report.residual_qq?.[selectedModel] : undefined,
     curves = names.flatMap((name) =>
       report.curves?.[name] ? [[name, report.curves[name]] as const] : [],
     );
+  if (isMulticlass) {
+    const perClassRows = selectedModel
+      ? (report.per_class?.[selectedModel] ?? [])
+      : [];
+    const formatCellMetric = (m?: Estimate) =>
+      m?.value == null ? (m?.reason ?? "Unavailable") : fmt(m.value);
+    return (
+      <div className="view-stack">
+        <Leaderboard report={report} />
+        <section>
+          <h2>Confusion matrices</h2>
+          <p>
+            Population counts by actual class label (rows) and predicted class
+            (columns). Click any cell to inspect matching rows.
+          </p>
+          <div className="models">
+            {names.map((m) => {
+              const mc = report.multiclass_confusions?.[m];
+              return (
+                <div className="model-point" key={m}>
+                  <h3>{m}</h3>
+                  <p className="point-policy">
+                    Captured: {pointLabel(report.operating_points?.[m])}
+                  </p>
+                  {mc ? (
+                    <MulticlassConfusionMatrix
+                      model={m}
+                      showModel={false}
+                      confusion={mc}
+                      selected={
+                        selectedMulticlass
+                          ? (selectedMulticlass[m] ?? null)
+                          : undefined
+                      }
+                      onSelect={(c) => onMulticlassCell?.(m, c)}
+                    />
+                  ) : (
+                    <p>No multiclass confusion matrix captured.</p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+        {perClassRows.length > 0 && (
+          <section>
+            <h2>
+              Per-class OvR metrics{selectedModel ? ` · ${selectedModel}` : ""}
+            </h2>
+            <div className="table-scroll">
+              <table>
+                <caption className="sr">
+                  One-vs-rest metrics per declared class label
+                </caption>
+                <thead>
+                  <tr>
+                    <th>Class</th>
+                    <th>True support</th>
+                    <th>Precision</th>
+                    <th>Recall</th>
+                    <th>F1</th>
+                    <th>ROC AUC</th>
+                    <th>Average precision</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {perClassRows.map((pc) => (
+                    <tr key={String(pc.label)}>
+                      <th scope="row">{String(pc.label)}</th>
+                      <td>
+                        {fmt(pc.support)}
+                        {pc.weighted_support != null
+                          ? ` (w = ${fmt(pc.weighted_support)})`
+                          : ""}
+                      </td>
+                      <td>{formatCellMetric(pc.metrics.precision)}</td>
+                      <td>{formatCellMetric(pc.metrics.recall)}</td>
+                      <td>{formatCellMetric(pc.metrics.f1)}</td>
+                      <td>{formatCellMetric(pc.metrics.roc_auc)}</td>
+                      <td>{formatCellMetric(pc.metrics.average_precision)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
   if (isRegression) {
     const lo = parity?.min_val ?? 0,
       hi = parity?.max_val ?? 1,
