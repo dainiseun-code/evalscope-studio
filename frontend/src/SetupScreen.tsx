@@ -56,9 +56,11 @@ export function SetupScreen({
     { path: string } | { upload_handle: string } | null
   >(null);
   const [truth, setTruth] = useState("");
+  const [task, setTask] = useState<"binary" | "regression">("binary");
   const [id, setId] = useState("");
   const [group, setGroup] = useState("");
   const [time, setTime] = useState("");
+  const [weight, setWeight] = useState("");
   const [exclude, setExclude] = useState<string[]>([]);
   const [pos, setPos] = useState("");
   const [joined, setJoined] = useState(false);
@@ -132,6 +134,7 @@ export function SetupScreen({
       setId(hints("id")[0] ?? "");
       setTime(hints("time")[0] ?? "");
       setGroup("");
+      setWeight("");
       setExclude([]);
       setPos("");
       setJoined(false);
@@ -175,19 +178,21 @@ export function SetupScreen({
       const specs = Object.fromEntries(
         models.map((m, i) => [
           names[i],
-          `${joined ? m.path.trim() + ":" : ""}${m.column}${m.kind ? ":" + m.kind : ""}`,
+          `${joined ? m.path.trim() + ":" : ""}${m.column}${task === "binary" && m.kind ? ":" + m.kind : ""}`,
         ]),
       );
       await post("load", {
         ...(joined && "path" in source
           ? { base: source.path, model_files: specs }
           : { ...source, models: specs }),
+        task: task === "binary" ? undefined : task,
         y_true: truth,
         id_col: id || undefined,
         group_col: group || undefined,
         time_col: time || undefined,
+        weight_col: weight || undefined,
         exclude_cols: exclude,
-        pos_label: positiveLabel(pos),
+        pos_label: task === "binary" ? positiveLabel(pos) : undefined,
       });
       onLoaded();
     });
@@ -410,23 +415,41 @@ export function SetupScreen({
                 </details>
               )}
               <div className="pair-controls">
+                <label>
+                  Task
+                  <select
+                    aria-label="Task"
+                    value={task}
+                    onChange={(e) =>
+                      setTask(e.target.value as "binary" | "regression")
+                    }
+                  >
+                    <option value="binary">Binary classification</option>
+                    <option value="regression">Regression</option>
+                  </select>
+                </label>
                 {column("Ground truth", truth, setTruth, "truth")}
                 {column("ID", id, setId, "id", !joined)}
                 {column("Group", group, setGroup, undefined, true)}
                 {column("Time", time, setTime, "time", true)}
+                {column("Sample weight", weight, setWeight, undefined, true)}
               </div>
-              <label>
-                Positive label (optional)
-                <input
-                  value={pos}
-                  onChange={(e) => setPos(e.target.value)}
-                  placeholder="Automatic for 0/1 or boolean"
-                />
-              </label>
-              <p className="detail">
-                Enter the positive class for other labels. Use quotes for
-                numeric-looking text, such as "01".
-              </p>
+              {task === "binary" && (
+                <>
+                  <label>
+                    Positive label (optional)
+                    <input
+                      value={pos}
+                      onChange={(e) => setPos(e.target.value)}
+                      placeholder="Automatic for 0/1 or boolean"
+                    />
+                  </label>
+                  <p className="detail">
+                    Enter the positive class for other labels. Use quotes for
+                    numeric-looking text, such as "01".
+                  </p>
+                </>
+              )}
               <details>
                 <summary>Exclude feature columns ({exclude.length})</summary>
                 <div className="choices">

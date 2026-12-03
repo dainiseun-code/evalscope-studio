@@ -160,15 +160,17 @@ const pFormat = (p: number | null | undefined) =>
 function Diagnostics({
   pair,
   redacted,
+  isRegression,
 }: {
   pair: PairedComparison;
   redacted: boolean;
+  isRegression: boolean;
 }) {
   const h = pair.delta_histogram;
   const hard = Boolean(pair.score_reason);
   return (
     <section>
-      <h2>Score agreement</h2>
+      <h2>{isRegression ? "Prediction agreement" : "Score agreement"}</h2>
       {hard ? (
         <p>{pair.score_reason}</p>
       ) : (
@@ -176,29 +178,44 @@ function Diagnostics({
           {redacted ? (
             <>
               <p>
-                Row-level scores omitted. Only aggregate population bins are
-                shown.
+                {isRegression
+                  ? "Row-level predictions omitted."
+                  : "Row-level scores omitted."}{" "}
+                Only aggregate population bins are shown.
               </p>
               <BinGrid pair={pair} />
             </>
           ) : pair.scatter?.length ? (
             <>
               <p>
-                Scatter contains {fmt(pair.scatter.length)} sampled score pairs;
-                it is not a population count.
+                Scatter contains {fmt(pair.scatter.length)} sampled prediction
+                pairs; it is not a population count.
               </p>
               <PopulationChart
-                title="Sampled scores by observed label"
+                title={
+                  isRegression
+                    ? "Sampled predictions (B vs A)"
+                    : "Sampled scores by observed label"
+                }
                 kind="scatter"
-                unitAxes
-                xLabel={`A score (${pair.model_a})`}
-                yLabel={`B score (${pair.model_b})`}
-                series={[0, 1].map((t) => ({
-                  name: t ? "Actual positive" : "Actual negative",
-                  points: pair
-                    .scatter!.filter((p) => p[2] === t)
-                    .map(([x, y]) => [x, y]),
-                }))}
+                unitAxes={!isRegression}
+                xLabel={`A (${pair.model_a})`}
+                yLabel={`B (${pair.model_b})`}
+                series={
+                  isRegression
+                    ? [
+                        {
+                          name: "Sampled pairs",
+                          points: pair.scatter.map(([x, y]) => [x, y]),
+                        },
+                      ]
+                    : [0, 1].map((t) => ({
+                        name: t ? "Actual positive" : "Actual negative",
+                        points: pair
+                          .scatter!.filter((p) => p[2] === t)
+                          .map(([x, y]) => [x, y]),
+                      }))
+                }
               />
             </>
           ) : (
@@ -405,24 +422,30 @@ export function ComparisonView({
               <p>Paired estimates not captured.</p>
             )}
           </section>
-          <section>
-            <h2>Disagreement matrix</h2>
-            <Disagreement pair={pair} cell={cell} onCell={pick} />
-            <h3>McNemar’s test</h3>
-            {pair.mcnemar ? (
-              <>
-                <p>
-                  {pair.mcnemar.method.replaceAll("_", " ")} ·{" "}
-                  {fmt(pair.mcnemar.discordant)} discordant rows · p ={" "}
-                  {pFormat(pair.mcnemar.p_value)}
-                </p>
-                <p>{pair.mcnemar.note}</p>
-              </>
-            ) : (
-              <p>McNemar result not captured.</p>
-            )}
-          </section>
-          <Diagnostics pair={pair} redacted={redacted} />
+          {report.metadata?.task !== "regression" && (
+            <section>
+              <h2>Disagreement matrix</h2>
+              <Disagreement pair={pair} cell={cell} onCell={pick} />
+              <h3>McNemar’s test</h3>
+              {pair.mcnemar ? (
+                <>
+                  <p>
+                    {pair.mcnemar.method.replaceAll("_", " ")} ·{" "}
+                    {fmt(pair.mcnemar.discordant)} discordant rows · p ={" "}
+                    {pFormat(pair.mcnemar.p_value)}
+                  </p>
+                  <p>{pair.mcnemar.note}</p>
+                </>
+              ) : (
+                <p>McNemar result not captured.</p>
+              )}
+            </section>
+          )}
+          <Diagnostics
+            pair={pair}
+            redacted={redacted}
+            isRegression={report.metadata?.task === "regression"}
+          />
         </>
       )}
       {models.length >= 2 && (

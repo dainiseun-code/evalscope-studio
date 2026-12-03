@@ -159,12 +159,17 @@ function Reliability({
     </>
   );
 }
-const metrics = [
+const binaryMetrics = [
   "f1",
   "prevalence",
   "mean_score",
   "roc_auc",
   "average_precision",
+] as const satisfies readonly (keyof TrendPeriod)[];
+const regressionMetrics = [
+  "mae",
+  "rmse",
+  "bias",
 ] as const satisfies readonly (keyof TrendPeriod)[];
 export function CalibrationTrends({
   report,
@@ -176,6 +181,8 @@ export function CalibrationTrends({
   biases?: import("./api/liveTypes").Routes["calibration"]["biases"];
 }) {
   const names = modelNames(report);
+  const isRegression = report.metadata?.task === "regression";
+  const metrics = isRegression ? regressionMetrics : binaryMetrics;
   const [selection, setSelection] = useState(names[0] ?? "");
   const [localStrategy, setStrategy] = useState<"uniform" | "quantile">(
     "uniform",
@@ -188,47 +195,51 @@ export function CalibrationTrends({
     periods = trend?.periods ?? [];
   return (
     <div className="view-stack">
+      {!isRegression && (
+        <>
+          <section>
+            <h2>Calibration &amp; trends</h2>
+            {!controlled && (
+              <div className="flex flex-wrap items-end gap-4">
+                <label>
+                  Model
+                  <select
+                    aria-label="Model"
+                    value={model ?? ""}
+                    onChange={(e) => setSelection(e.target.value)}
+                  >
+                    {names.map((n) => (
+                      <option key={n}>{n}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Bin strategy
+                  <select
+                    aria-label="Bin strategy"
+                    value={strategy}
+                    onChange={(e) => setStrategy(e.target.value as typeof strategy)}
+                  >
+                    <option value="uniform">Uniform width</option>
+                    <option value="quantile">Quantiles</option>
+                  </select>
+                </label>
+              </div>
+            )}
+            <p>
+              Population aggregates · Captured:{" "}
+              {pointLabel(report.operating_points?.[model])}
+            </p>
+            <Reliability
+              data={data}
+              threshold={report.operating_points?.[model]?.threshold}
+            />
+          </section>
+          <CalibrationBiasRanking report={report} model={model} biases={biases} />
+        </>
+      )}
       <section>
-        <h2>Calibration &amp; trends</h2>
-        {!controlled && (
-          <div className="flex flex-wrap items-end gap-4">
-            <label>
-              Model
-              <select
-                aria-label="Model"
-                value={model ?? ""}
-                onChange={(e) => setSelection(e.target.value)}
-              >
-                {names.map((n) => (
-                  <option key={n}>{n}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Bin strategy
-              <select
-                aria-label="Bin strategy"
-                value={strategy}
-                onChange={(e) => setStrategy(e.target.value as typeof strategy)}
-              >
-                <option value="uniform">Uniform width</option>
-                <option value="quantile">Quantiles</option>
-              </select>
-            </label>
-          </div>
-        )}
-        <p>
-          Population aggregates · Captured:{" "}
-          {pointLabel(report.operating_points?.[model])}
-        </p>
-        <Reliability
-          data={data}
-          threshold={report.operating_points?.[model]?.threshold}
-        />
-      </section>
-      <CalibrationBiasRanking report={report} model={model} biases={biases} />
-      <section>
-        <h2>Time trends</h2>
+        <h2>{isRegression ? "Residual trends" : "Time trends"}</h2>
         {!periods.length ? (
           <p>{trend?.reason ?? "No time periods captured."}</p>
         ) : (
@@ -246,7 +257,7 @@ export function CalibrationTrends({
               xLabels={periods.map((p) => p.start)}
               series={metrics.map((k) => ({
                 name: k.replaceAll("_", " "),
-                points: periods.map((p, i) => [i, p[k]]),
+                points: periods.map((p, i) => [i, p[k] ?? null]),
               }))}
             />
             <div className="table-scroll">

@@ -27,6 +27,7 @@ Replicates = dict[str, dict[str, Floats]]
 
 _DECISION = ("accuracy", "precision", "recall", "specificity", "f1", "alert_rate")
 _PROB = ("roc_auc", "average_precision", "brier", "log_loss", "ece")
+_REGRESSION = ("mae", "rmse", "r2", "bias", "median_abs_error")
 
 
 def _group_ids(groups: ArrayLike | None, n: int) -> Ints | None:
@@ -124,11 +125,19 @@ def summarize(
     )
 
 
+def _unit_draws_unstratified(n: int, g: Ints | None, rounds: int, seed: int) -> Iterator[Ints]:
+    rng = np.random.default_rng(seed)
+    units = n if g is None else int(np.max(g)) + 1
+    for _ in range(rounds):
+        yield np.bincount(rng.integers(units, size=units), minlength=units)
+
+
 @dataclass
 class _Kernel:
     # Dense additive unit summaries only when small. Otherwise linear row vectors.
     table: Floats | None
     group: Ints | None
+    obs_weights: Floats | None
     cells: Ints
     bins: Ints
     bias: Floats
@@ -136,16 +145,18 @@ class _Kernel:
     loss: Floats
     ranked_units: Ints | None
     ranked_y: NDArray[np.bool_] | None
+    ranked_obs_w: Floats | None
     starts: Ints | None
 
 
 def _kernel(ctx: AnalysisContext, name: str, g: Ints | None, units: int) -> _Kernel:
     y, pred = ctx.dataset.y, ctx.masks[name]
+    obs_w = ctx.dataset.weights
     cells = y.astype(np.int64) * 2 + pred  # TN, FP, FN, TP
     rk = ctx.prepared.get(name)
     bins = np.empty(0, dtype=np.int64)
     bias = br = ll = np.empty(0)
-    ranked = ry = starts = None
+    ranked = ry = ranked_w = starts = None
     bin_count = 0
     if rk is not None:
         s = ctx.dataset.scores[name]
@@ -158,20 +169,32 @@ def _kernel(ctx: AnalysisContext, name: str, g: Ints | None, units: int) -> _Ker
         ll = -np.where(y, np.log(clipped), np.log1p(-clipped))
         ranked = rk.order if g is None else g[rk.order]
         ry = y[rk.order]
+        ranked_w = obs_w[rk.order] if obs_w is not None else None
         starts = None if rk.starts.size == y.size else rk.starts
     cols = 6 + bin_count
     table = None
     if units * cols <= 1_000_000 and (units <= 4096 or units * 2 < y.size):
         ids = np.arange(y.size) if g is None else g
         table = np.zeros((units, cols))
-        table[:, :4] = np.bincount(ids * 4 + cells, minlength=units * 4).reshape(units, 4)
-        if rk is not None:
-            table[:, 4] = np.bincount(ids, weights=br, minlength=units)
-            table[:, 5] = np.bincount(ids, weights=ll, minlength=units)
-            table[:, 6:] = np.bincount(
-                ids * bin_count + bins, weights=bias, minlength=units * bin_count
-            ).reshape(units, bin_count)
-    return _Kernel(table, g, cells, bins, bias, br, ll, ranked, ry, starts)
+        if obs_w is None:
+            table[:, :4] = np.bincount(ids * 4 + cells, minlength=units * 4).reshape(units, 4)
+            if rk is not None:
+                table[:, 4] = np.bincount(ids, weights=br, minlength=units)
+                table[:, 5] = np.bincount(ids, weights=ll, minlength=units)
+                table[:, 6:] = np.bincount(
+                    ids * bin_count + bins, weights=bias, minlength=units * bin_count
+                ).reshape(units, bin_count)
+        else:
+            table[:, :4] = np.bincount(ids * 4 + cells, weights=obs_w, minlength=units * 4).reshape(
+                units, 4
+            )
+            if rk is not None:
+                table[:, 4] = np.bincount(ids, weights=obs_w * br, minlength=units)
+                table[:, 5] = np.bincount(ids, weights=obs_w * ll, minlength=units)
+                table[:, 6:] = np.bincount(
+                    ids * bin_count + bins, weights=obs_w * bias, minlength=units * bin_count
+                ).reshape(units, bin_count)
+    return _Kernel(table, g, obs_w, cells, bins, bias, br, ll, ranked, ry, ranked_w, starts)
 
 
 def _totals(k: _Kernel, weights: Ints) -> Floats:
@@ -181,11 +204,12 @@ def _totals(k: _Kernel, weights: Ints) -> Floats:
     totals = np.empty((len(weights), 6 + n_bins))
     for i, w in enumerate(weights):
         row = w if k.group is None else w[k.group]
-        totals[i, :4] = np.bincount(k.cells, weights=row, minlength=4)
+        eff = row.astype(np.float64) if k.obs_weights is None else row * k.obs_weights
+        totals[i, :4] = np.bincount(k.cells, weights=eff, minlength=4)
         if n_bins:
-            totals[i, 4] = np.einsum("i,i->", row, k.brier)
-            totals[i, 5] = np.einsum("i,i->", row, k.loss)
-            totals[i, 6:] = np.bincount(k.bins, weights=row * k.bias, minlength=n_bins)
+            totals[i, 4] = np.einsum("i,i->", eff, k.brier)
+            totals[i, 5] = np.einsum("i,i->", eff, k.loss)
+            totals[i, 6:] = np.bincount(k.bins, weights=eff * k.bias, minlength=n_bins)
     return totals
 
 
@@ -193,22 +217,94 @@ def _ranks(k: _Kernel, w: Ints, pos: Floats, neg: Floats) -> tuple[Floats, Float
     assert k.ranked_units is not None and k.ranked_y is not None
     # Unit multiplicities gathered in pre-sorted order; grouping both class mass
     # and total mass before prefixes gives half credit (AUC) and step AP at ties.
-    mass = np.ascontiguousarray(w[:, k.ranked_units])
+    mass = np.ascontiguousarray(w[:, k.ranked_units], dtype=np.float64)
+    if k.ranked_obs_w is not None:
+        mass *= k.ranked_obs_w
     events = mass * k.ranked_y
     if k.starts is not None:
         mass = np.add.reduceat(mass, k.starts, axis=1)
         events = np.add.reduceat(events, k.starts, axis=1)
     cp = events.cumsum(axis=1)
     cum = mass.cumsum(axis=1)
-    ap = np.einsum("ij,ij->i", events, cp / np.maximum(cum, 1)) / pos
-    auc = np.einsum("ij,ij->i", mass - events, cp - 0.5 * events) / (pos * neg)
-    ap[(pos == 0) | (neg == 0)] = np.nan
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ap = np.einsum("ij,ij->i", events, cp / np.where(cum > 0, cum, 1.0)) / pos
+        auc = np.einsum("ij,ij->i", mass - events, cp - 0.5 * events) / (pos * neg)
+    ap[(pos <= 0) | (neg <= 0)] = np.nan
+    auc[(pos <= 0) | (neg <= 0)] = np.nan
     return auc, ap
+
+
+def _bootstrap_regression(ctx: AnalysisContext, g: Ints | None, units: int) -> Replicates:
+    y = ctx.dataset.target_values
+    obs_w = ctx.dataset.weights
+    rounds = ctx.config.bootstrap_rounds
+    out: Replicates = {
+        name: {m: np.full(rounds, np.nan) for m in _REGRESSION} for name in ctx.points
+    }
+    if g is not None and units < 2:
+        return out
+    models_data: dict[str, tuple[Floats, Floats, Floats, Ints, Floats]] = {}
+    for name in out:
+        r = ctx.dataset.scores[name] - y
+        abs_r = np.abs(r)
+        order = np.argsort(abs_r, kind="stable")
+        models_data[name] = (r, abs_r, r * r, order, abs_r[order])
+
+    gen = _unit_draws_unstratified(y.size, g, rounds, ctx.config.seed)
+    batch_size = min(64, max(1, 500_000 // y.size))
+    for start in range(0, rounds, batch_size):
+        unit_mult = np.stack(list(islice(gen, batch_size)))
+        row_mult = unit_mult if g is None else unit_mult[:, g]
+        eff_w = row_mult.astype(np.float64) if obs_w is None else row_mult * obs_w
+        w_sum = eff_w.sum(axis=1)
+        valid_w = w_sum > 0.0
+        safe_w = np.where(valid_w, w_sum, 1.0)
+        y_bar = (eff_w @ y) / safe_w
+        sst = (eff_w @ (y * y)) - w_sum * (y_bar * y_bar)
+
+        sl = slice(start, start + len(unit_mult))
+        for name, (r, abs_r, sq_r, order, sorted_abs) in models_data.items():
+            rep = out[name]
+            mae_draw = (eff_w @ abs_r) / safe_w
+            mse_draw = (eff_w @ sq_r) / safe_w
+            bias_draw = (eff_w @ r) / safe_w
+            with np.errstate(divide="ignore", invalid="ignore"):
+                r2_draw = np.where(sst > 0.0, 1.0 - (eff_w @ sq_r) / sst, np.nan)
+            mae_draw[~valid_w] = np.nan
+            rmse_draw = np.where(valid_w, np.sqrt(np.maximum(mse_draw, 0.0)), np.nan)
+            bias_draw[~valid_w] = np.nan
+            r2_draw[~valid_w] = np.nan
+            rep["mae"][sl] = mae_draw
+            rep["rmse"][sl] = rmse_draw
+            rep["bias"][sl] = bias_draw
+            rep["r2"][sl] = r2_draw
+
+            # Weighted median per draw using pre-sorted absolute residuals.
+            ordered_w = eff_w[:, order]
+            med = np.full(len(unit_mult), np.nan)
+            for i in range(len(unit_mult)):
+                if not valid_w[i]:
+                    continue
+                cum = np.cumsum(ordered_w[i])
+                half = 0.5 * cum[-1]
+                idx = int(np.searchsorted(cum, half, side="left"))
+                idx = min(idx, sorted_abs.size - 1)
+                if cum[idx] == half and idx + 1 < sorted_abs.size:
+                    med[i] = 0.5 * (sorted_abs[idx] + sorted_abs[idx + 1])
+                else:
+                    med[i] = sorted_abs[idx]
+            rep["median_abs_error"][sl] = med
+    return out
 
 
 def bootstrap_metrics(context: AnalysisContext) -> Replicates:
     """Aligned replicate vectors, never an array of draws × rows × models."""
     ctx = context
+    if ctx.dataset.metadata.task == "regression":
+        y_reg = ctx.dataset.target_values
+        g = _group_ids(ctx.dataset.groups, y_reg.size)
+        units = y_reg.size if g is None else int(np.max(g)) + 1
+        return _bootstrap_regression(ctx, g, units)
     y = ctx.dataset.y
     rounds = ctx.config.bootstrap_rounds
     g = _group_ids(ctx.dataset.groups, y.size)

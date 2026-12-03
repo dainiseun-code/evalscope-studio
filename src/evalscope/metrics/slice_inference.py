@@ -37,6 +37,8 @@ class Evidence:
     reasons: tuple[str, ...]
     verified: bool
     method: str
+    weighted_support: float | None = None
+    weighted_complement: float | None = None
 
 
 def bh_adjust(p: ArrayLike) -> Floats:
@@ -181,6 +183,7 @@ def _process_tile(
     evidences: list[Evidence],
     grouped: bool,
     binary: bool,
+    weighted: bool,
     cfg: EvalConfig,
     freqs: Ints | None,
     span: float,
@@ -240,7 +243,7 @@ def _process_tile(
                 cutoff = 64 * _EPS * span * np.sqrt(np.maximum(h[:, 4], 0)) / ns
                 t = np.full(len(w), np.nan)
                 np.divide(change, se, out=t, where=(se > cutoff) & (ns > 0))
-                if not result.reasons and stat.se > 0:
+                if not result.reasons and stat.se > 0 and not weighted:
                     obs = result.lift / stat.se
                     # Conservative forward-error screen for the prefix sums,
                     # difference and quadratic form. This is NOT a tolerance
@@ -271,7 +274,7 @@ def _process_tile(
         assert result.lift is not None
         rate = result.rate_interval
         means = stat.means[np.isfinite(stat.means)]
-        if not binary and len(means) >= required:
+        if (not binary or weighted) and len(means) >= required:
             rate = _interval(
                 order_bounds(means, level),
                 level,
@@ -302,7 +305,7 @@ def _process_tile(
                 p = (1 + int(np.count_nonzero(draws >= obs)) + stat.tail_correction) / (1 + valid)
             else:
                 ci = _interval(bounds, level, "joint_row_bootstrap", valid)
-                if binary:
+                if binary and not weighted:
                     other = total_success - stat.success
                     p = float(
                         fisher_exact(
@@ -331,6 +334,7 @@ def verify_family(
     *,
     binary: bool,
     groups: ArrayLike | None = None,
+    sample_weights: ArrayLike | None = None,
     config: EvalConfig,
 ) -> list[Evidence]:
     a = np.asarray(badness, dtype=np.float64)
@@ -338,6 +342,10 @@ def verify_family(
         raise ValueError("expected finite eligible badness matching the declared lens")
     if any(np.shape(mask) != a.shape for mask in memberships):
         raise ValueError("verification memberships must align with badness")
+    w = None if sample_weights is None else np.asarray(sample_weights, dtype=np.float64)
+    weighted = w is not None
+    if w is not None and (w.shape != a.shape or np.any(w < 0) or float(np.sum(w)) <= 0.0):
+        raise ValueError("sample_weights must align with badness and have positive total")
     n = len(a)
     family = len(memberships)
     if not family:
@@ -348,31 +356,48 @@ def verify_family(
         if np.shape(groups) != a.shape:
             raise ValueError("group IDs must align with eligible rows")
         ids = np.unique(groups, return_inverse=True)[1]
-    reps, freqs = _compressed_rows(a, memberships) if binary and not grouped else (None, None)
+    reps, freqs = (
+        _compressed_rows(a, memberships)
+        if binary and not grouped and not weighted
+        else (None, None)
+    )
     # Center once before reductions: a common additive shift to all losses
     # cannot alter a lift or its studentized inference.
     origin = float(a[0]) if n else 0.0
     centered = a - origin
-    base = float(np.mean(centered)) if n else 0.0
+    w_total = float(np.sum(w)) if w is not None else float(n)
+    base = (
+        (float(np.sum(w * centered) / w_total) if w is not None else float(np.mean(centered)))
+        if n
+        else 0.0
+    )
     span = float(np.ptp(a)) if n else 0.0
-    ng = (
-        np.bincount(ids).astype(np.float64)
-        if ids is not None
-        else np.ones(n if reps is None else reps.size)
-    )
-    bg = (
-        np.bincount(ids, weights=centered - base)
-        if ids is not None
-        else (centered - base if reps is None else centered[reps] - base)
-    )
+    if w is not None:
+        ng = np.bincount(ids, weights=w) if ids is not None else w
+        bg = (
+            np.bincount(ids, weights=w * (centered - base))
+            if ids is not None
+            else w * (centered - base)
+        )
+    else:
+        ng = (
+            np.bincount(ids).astype(np.float64)
+            if ids is not None
+            else np.ones(n if reps is None else reps.size)
+        )
+        bg = (
+            np.bincount(ids, weights=centered - base)
+            if ids is not None
+            else (centered - base if reps is None else centered[reps] - base)
+        )
     units = len(ng)
     method = (
         "studentized_cluster_bootstrap_t"
         if grouped
-        else ("fisher_exact" if binary else "joint_row_bootstrap")
+        else ("fisher_exact" if (binary and not weighted) else "joint_row_bootstrap")
     )
     results: list[Evidence] = []
-    total_success = int(np.sum(a)) if binary else 0
+    total_success = int(np.sum(a)) if (binary and not weighted) else 0
     tile = max(1, min(family, 12_000_000 // max(1, units * (14 if grouped else 4))))
     for start in range(0, family, tile):
         stats = []
@@ -380,43 +405,68 @@ def verify_family(
             mask = np.asarray(memberships[i], dtype=np.bool_)
             support = int(np.count_nonzero(mask))
             comp = n - support
-            s = float(np.mean(centered[mask])) if support else None
+            if w is not None:
+                ws = float(np.sum(w[mask]))
+                wc = w_total - ws
+                s = float(np.sum(w[mask] * centered[mask]) / ws) if ws > 0.0 else None
+                ns = (
+                    np.bincount(ids[mask], weights=w[mask], minlength=units)
+                    if ids is not None
+                    else np.where(mask, w, 0.0)
+                )
+            else:
+                ws = float(support)
+                wc = float(comp)
+                s = float(np.mean(centered[mask])) if support else None
+                ns = (
+                    np.bincount(ids[mask], minlength=units).astype(np.float64)
+                    if ids is not None
+                    else (mask if reps is None else mask[reps]).astype(np.float64)
+                )
             lift = s - base if s is not None else None
             if grouped and lift is not None and abs(lift) <= 32 * _EPS * span:
                 lift = 0.0
-            ns = (
-                np.bincount(ids[mask], minlength=units).astype(np.float64)
-                if ids is not None
-                else (mask if reps is None else mask[reps]).astype(np.float64)
-            )
-            success = int(np.sum(a[mask])) if binary else 0
+            success = int(np.sum(a[mask])) if (binary and not weighted) else 0
             rate = (
                 _interval(
                     wilson(success, support, config.interval_level),
                     config.interval_level,
                     "wilson_descriptive",
                 )
-                if binary
+                if (binary and not weighted)
                 else None
             )
             eff_s = _kish(ns) if grouped else None
             eff_c = _kish(ng - ns) if grouped else None
             reasons = []
-            if support < config.min_slice_support:
+            if support < config.min_slice_support or (w is not None and ws <= 0.0):
                 reasons.append("insufficient_verification_support")
-            if not comp:
+            if not comp or (w is not None and wc <= 0.0):
                 reasons.append("empty_complement")
             if eff_s is not None and eff_c is not None:
                 eff = min(eff_s, eff_c)
                 if eff < config.min_verification_groups or (2.0 ** (-eff)) * family >= 0.05:
                     reasons.append("insufficient_cluster_support")
-            if s is not None and (not reasons or (not binary and units >= 2)):
-                ag = (
-                    np.bincount(ids[mask], weights=centered[mask] - s, minlength=units)
-                    if ids is not None
-                    else ns * ((centered if reps is None else centered[reps]) - s)
-                )
-                x = np.column_stack((ns / support, ag / support, ng / n, bg / n))
+            if (
+                s is not None
+                and ws > 0.0
+                and (not reasons or ((not binary or weighted) and units >= 2))
+            ):
+                if w is not None:
+                    ag = (
+                        np.bincount(
+                            ids[mask], weights=w[mask] * (centered[mask] - s), minlength=units
+                        )
+                        if ids is not None
+                        else ns * (centered - s)
+                    )
+                else:
+                    ag = (
+                        np.bincount(ids[mask], weights=centered[mask] - s, minlength=units)
+                        if ids is not None
+                        else ns * ((centered if reps is None else centered[reps]) - s)
+                    )
+                x = np.column_stack((ns / ws, ag / ws, ng / w_total, bg / w_total))
                 se = 0.0
                 if grouped:
                     psi = x[:, 1] - x[:, 3]
@@ -450,10 +500,23 @@ def verify_family(
                     tuple(reasons),
                     False,
                     method,
+                    weighted_support=ws if weighted else None,
+                    weighted_complement=wc if weighted else None,
                 )
             )
         _process_tile(
-            stats, results, grouped, binary, config, freqs, span, total_success, a, ids, memberships
+            stats,
+            results,
+            grouped,
+            binary,
+            weighted,
+            config,
+            freqs,
+            span,
+            total_success,
+            a,
+            ids,
+            memberships,
         )
     q = bh_adjust([1.0 if e.p_value is None else e.p_value for e in results])
     for i, e in enumerate(results):

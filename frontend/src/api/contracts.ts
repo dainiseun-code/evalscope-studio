@@ -13,7 +13,9 @@ export interface DatasetMetadata {
   row_count?: number;
   provenance_note?: string;
   upstream?: UpstreamSummary | null;
-  models?: { name: string; kind: "prob" | "hard" }[];
+  task?: "binary" | "regression";
+  weight_col?: string | null;
+  models?: { name: string; kind: "prob" | "hard" | "continuous" }[];
   model_names?: string[];
 }
 export interface Estimate {
@@ -30,6 +32,8 @@ export interface Estimate {
   unit?: string;
   support?: number;
   denominator?: number | null;
+  weighted_support?: number | null;
+  weighted_denominator?: number | null;
   reason?: string | null;
 }
 export interface Point {
@@ -101,11 +105,27 @@ export interface Calibration {
 export interface TrendPeriod {
   start: string;
   count: number;
-  f1: number | null;
-  prevalence: number | null;
-  mean_score: number | null;
-  roc_auc: number | null;
-  average_precision: number | null;
+  f1?: number | null;
+  prevalence?: number | null;
+  mean_score?: number | null;
+  roc_auc?: number | null;
+  average_precision?: number | null;
+  mae?: number | null;
+  rmse?: number | null;
+  bias?: number | null;
+  weight_sum?: number | null;
+}
+export interface ParitySummary {
+  points?: XY[];
+  bins?: number[][];
+  x_edges?: number[];
+  y_edges?: number[];
+  min_val?: number | null;
+  max_val?: number | null;
+}
+export interface ResidualQQ {
+  theoretical?: number[];
+  observed?: number[];
 }
 export interface Overview {
   schema_version?: string;
@@ -114,8 +134,11 @@ export interface Overview {
   sample_rows?: Record<string, unknown>[];
   slice_runs?: import("./slices").SliceRun[];
   comparisons?: PairedComparison[];
+  parity?: Record<string, ParitySummary>;
+  residual_qq?: Record<string, ResidualQQ>;
   privacy?: { redacted: boolean; sample_cap?: number };
   config?: {
+    task?: "binary" | "regression";
     min_verification_groups?: number;
     inference_rounds?: number;
     interval_level?: number;

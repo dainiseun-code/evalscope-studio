@@ -67,41 +67,50 @@ def _pool(
     filtered: bool,
     cap: int,
 ) -> Indices:
+    task = context.dataset.metadata.task
     y = context.dataset.y
-    k = min(cap, len(y))
+    n_total = len(context.dataset.target_values)
+    k = min(cap, n_total)
     if not k:
         return np.empty(0, dtype=np.int64)
     chosen: dict[int, None] = {}
     if filtered:
         chosen.update(dict.fromkeys(map(int, current[: (k + 1) // 2])))
-    if k < len(y) and len(chosen) < k:
+    if k < n_total and len(chosen) < k:
         buckets: deque[Iterator[int]] = deque()
-        confidence: dict[str, NDArray[np.float64] | None] = {}
-        correct = {}
-        for name, pred in context.masks.items():
-            scores = context.dataset.scores[name]
-            confidence[name] = (
-                None
-                if context.points[name].method == "hard_label"
-                else np.where(y, 1 - scores, scores)
-            )
-            correct[name] = pred == y
-            buckets.append(_top(~correct[name], confidence[name], k))
-        for pair in report.comparisons:
-            a, b = pair.model_a, pair.model_b
-            for quadrant, mask in _quadrants(correct[a], correct[b]):
-                conf = None
-                if quadrant == "only_a_right":
-                    conf = confidence[b]
-                elif quadrant == "only_b_right":
-                    conf = confidence[a]
-                elif quadrant == "both_wrong":
-                    ca, cb = confidence[a], confidence[b]
-                    conf = cb if ca is None else ca if cb is None else np.maximum(ca, cb)
-                buckets.append(_top(mask, conf, k))
-        for name, pred in context.masks.items():
-            for errors in (y & ~pred, ~y & pred):
-                buckets.append(_top(errors, confidence[name], k))
+        if task == "regression":
+            y_val = context.dataset.target_values
+            all_mask = np.ones(n_total, dtype=np.bool_)
+            for name in context.points:
+                abs_err = np.abs(context.dataset.scores[name] - y_val)
+                buckets.append(_top(all_mask, abs_err, k))
+        else:
+            confidence: dict[str, NDArray[np.float64] | None] = {}
+            correct = {}
+            for name, pred in context.masks.items():
+                scores = context.dataset.scores[name]
+                confidence[name] = (
+                    None
+                    if context.points[name].method == "hard_label"
+                    else np.where(y, 1 - scores, scores)
+                )
+                correct[name] = pred == y
+                buckets.append(_top(~correct[name], confidence[name], k))
+            for pair in report.comparisons:
+                a, b = pair.model_a, pair.model_b
+                for quadrant, mask in _quadrants(correct[a], correct[b]):
+                    conf = None
+                    if quadrant == "only_a_right":
+                        conf = confidence[b]
+                    elif quadrant == "only_b_right":
+                        conf = confidence[a]
+                    elif quadrant == "both_wrong":
+                        ca, cb = confidence[a], confidence[b]
+                        conf = cb if ca is None else ca if cb is None else np.maximum(ca, cb)
+                    buckets.append(_top(mask, conf, k))
+            for name, pred in context.masks.items():
+                for errors in (y & ~pred, ~y & pred):
+                    buckets.append(_top(errors, confidence[name], k))
         while buckets and len(chosen) < k:
             bucket = buckets.popleft()
             for ordinal in bucket:
@@ -320,7 +329,10 @@ def project(
                 # then base ordinal; hard models retain base order.
                 name = _sort_model(context, chip, None, state.pair)
                 ordinals = pool[positions]
-                if context.points[name].method == "hard_label":
+                if context.points[name].method == "continuous":
+                    err = np.abs(ds.scores[name][ordinals] - ds.target_values[ordinals])
+                    order = np.lexsort((ordinals, -err))
+                elif context.points[name].method == "hard_label":
                     order = np.argsort(ordinals)
                 else:
                     truth = ds.y[ordinals]
@@ -348,34 +360,39 @@ def project(
 
     y = ds.y[pool]
     correct: dict[str, Mask] = {}
-    for name, scores_mask in context.masks.items():
-        pred = scores_mask[pool]
-        correct[name] = pred == y
-        alert_count = int(np.count_nonzero(scores_mask))
-        add((DecisionFilter(model=name, positive=True),), alert_count, pred)
-        add((DecisionFilter(model=name, positive=False),), len(ds.y) - alert_count, ~pred)
-        cells: dict[Cell, Mask] = {
-            "TP": y & pred,
-            "FP": ~y & pred,
-            "FN": y & ~pred,
-            "TN": ~y & ~pred,
-        }
-        for cell, members in cells.items():
-            add((ConfusionFilter(model=name, cell=cell),), report.confusions[name][cell], members)
-    for pair in report.comparisons:
-        a, b = pair.model_a, pair.model_b
-        if pair.quadrants is not None:
-            for q, members in _quadrants(correct[a], correct[b]):
-                n = pair.quadrants[q]
-                add((DisagreementFilter(a=a, b=b, quadrant=q),), n, members)
-                reverse: Quadrant = (
-                    "only_b_right"
-                    if q == "only_a_right"
-                    else "only_a_right"
-                    if q == "only_b_right"
-                    else q
+    if ds.metadata.task == "binary":
+        for name, scores_mask in context.masks.items():
+            pred = scores_mask[pool]
+            correct[name] = pred == y
+            alert_count = int(np.count_nonzero(scores_mask))
+            add((DecisionFilter(model=name, positive=True),), alert_count, pred)
+            add((DecisionFilter(model=name, positive=False),), len(ds.y) - alert_count, ~pred)
+            cells: dict[Cell, Mask] = {
+                "TP": y & pred,
+                "FP": ~y & pred,
+                "FN": y & ~pred,
+                "TN": ~y & ~pred,
+            }
+            for cell, members in cells.items():
+                add(
+                    (ConfusionFilter(model=name, cell=cell),),
+                    report.confusions[name][cell],
+                    members,
                 )
-                add((DisagreementFilter(a=b, b=a, quadrant=reverse),), n, members)
+        for pair in report.comparisons:
+            a, b = pair.model_a, pair.model_b
+            if pair.quadrants is not None:
+                for q, members in _quadrants(correct[a], correct[b]):
+                    n = pair.quadrants[q]
+                    add((DisagreementFilter(a=a, b=b, quadrant=q),), n, members)
+                    reverse: Quadrant = (
+                        "only_b_right"
+                        if q == "only_a_right"
+                        else "only_a_right"
+                        if q == "only_b_right"
+                        else q
+                    )
+                    add((DisagreementFilter(a=b, b=a, quadrant=reverse),), n, members)
 
     verifications: dict[int, Mask] = {}
     # Evaluate each frozen rule once for both eligible populations (all / verification).
@@ -401,8 +418,9 @@ def project(
                 count, members = all_count - positives, all_members & ~y
             add((common,), count, members)
             if result.partition_seed not in verifications and pool.size:
+                target = ds.target_values if ds.metadata.task == "regression" else ds.y
                 verifications[result.partition_seed] = partition(
-                    ds.y, ds.groups, result.partition_seed
+                    target, ds.groups, result.partition_seed, task=ds.metadata.task
                 ).verification[pool]
             eligible = verifications.get(result.partition_seed, members)
             add((verify,), result.verification_support, members & eligible)
@@ -410,14 +428,26 @@ def project(
     pairs = []
     for pair in report.comparisons:
         if hidden and pair.scatter:
-            bins = _score_bins(ds.scores[pair.model_a], ds.scores[pair.model_b])
+            a_sc, b_sc = ds.scores[pair.model_a], ds.scores[pair.model_b]
+            if ds.metadata.task == "regression":
+                lo = float(min(np.min(a_sc), np.min(b_sc)))
+                hi = float(max(np.max(a_sc), np.max(b_sc)))
+                bins = _score_bins(a_sc, b_sc, bounds=(lo, hi))
+            else:
+                bins = _score_bins(a_sc, b_sc)
             pair = pair.model_copy(update={"scatter": (), "score_bins": bins})
         pairs.append(pair)
+    parities = (
+        {name: p.model_copy(update={"points": ()}) for name, p in report.parity.items()}
+        if hidden
+        else report.parity
+    )
     projected = report.model_copy(
         update={
             "captured_state": state,
             "cohorts": tuple(cohorts),
             "comparisons": tuple(pairs),
+            "parity": parities,
             "sample_rows": rows,
             "privacy": SamplePrivacy(population_total=len(ds.y), sample_cap=cap, redacted=hidden),
             "slices": tuple(_redact_result(s, approved) for s in report.slices)

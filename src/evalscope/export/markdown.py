@@ -25,6 +25,14 @@ _NAMES = {
     "model_b_regression": "Model B regression",
     "overall_error": "Overall error",
     "roc_auc": "ROC AUC",
+    "mae": "MAE",
+    "rmse": "RMSE",
+    "r2": "R²",
+    "bias": "Mean residual (prediction - truth)",
+    "median_abs_error": "Median absolute error",
+    "abs_error": "Absolute error",
+    "sq_error": "Squared error",
+    "signed_residual": "Signed residual",
 }
 _POINT_PROVENANCE = {
     "fixed": "Fixed",
@@ -168,11 +176,17 @@ def _slices(lines: list[str], results: tuple[SliceResult, ...]) -> None:
             label = s.label
             if not label and s.predicate is not None:
                 label = predicate_label(s.predicate)
+            w_disc = (
+                f" (w={_number(s.weighted_discovery_support)})"
+                if s.weighted_discovery_support is not None
+                else ""
+            )
+            w_ver = f" (w={_number(s.weighted_support)})" if s.weighted_support is not None else ""
             lines.append(
                 f"- **{_text(label) or 'Rule unavailable'}**"
-                f" — Discovery: n = {s.discovery_support:,}, "
+                f" — Discovery: n = {s.discovery_support:,}{w_disc}, "
                 f"lift {_number(s.discovery_lift, signed=True)}; "
-                f"Verification: n = {s.verification_support:,}, "
+                f"Verification: n = {s.verification_support:,}{w_ver}, "
                 f"lift {_estimate(s.lift, signed=True)} ({_interval(s.lift)}); "
                 f"p = {_number(s.p_value)}, q = {_number(s.q_value)}."
             )
@@ -190,12 +204,18 @@ def _slices(lines: list[str], results: tuple[SliceResult, ...]) -> None:
 def render_markdown(report: EvaluationReport) -> str:
     """A Markdown summary from the same estimates as JSON/HTML, never sample rows."""
     metadata = report.metadata
+    pop_line = f"**Population:** {metadata.row_count:,} rows; {metadata.feature_count:,} features"
+    if metadata.task != "binary":
+        pop_line += f"; task: {metadata.task}"
+    if metadata.weight_col is not None:
+        pop_line += f"; weight column: {_text(metadata.weight_col)}"
+    pop_line += "."
     lines = [
         "# Evaluation report",
         "",
         f"**Dataset:** {_text(metadata.display_name)}",
         "",
-        f"**Population:** {metadata.row_count:,} rows; {metadata.feature_count:,} features.",
+        pop_line,
         "",
         f"**Prediction provenance:** {_text(metadata.provenance_note)}",
     ]
@@ -234,47 +254,53 @@ def render_markdown(report: EvaluationReport) -> str:
             lines.append("The settings were retuned after viewing Verification.")
     if report.privacy.redacted:
         lines.extend(("", "Row samples and score scatter were redacted from the report."))
-    lines.extend(
-        (
-            "",
-            "Markdown contains no row samples or row-level scatter.",
-            "",
-            "## Operating points",
-            "",
-            "| Model | Policy | Selection | Objective | FP | FN | TP | TN |",
-            "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
+    lines.extend(("", "Markdown contains no row samples or row-level scatter."))
+    if metadata.task == "binary" and report.confusions:
+        lines.extend(
+            (
+                "",
+                "## Operating points",
+                "",
+                "| Model | Policy | Selection | Objective | FP | FN | TP | TN |",
+                "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
+            )
         )
-    )
-    for name in metadata.model_names:
-        point = report.operating_points[name]
-        cost = point.costs
-        lines.append(
-            f"| {_text(name)} | {_policy(point)} | {_POINT_PROVENANCE[point.provenance]} "
-            f"| {'Maximize payoff' if point.objective == 'payoff' else 'Minimize cost'} "
-            f"| {_number(cost.fp)} | {_number(cost.fn)} | {_number(cost.tp)} | {_number(cost.tn)} |"
+        for name in metadata.model_names:
+            point = report.operating_points[name]
+            cost = point.costs
+            lines.append(
+                f"| {_text(name)} | {_policy(point)} | {_POINT_PROVENANCE[point.provenance]} "
+                f"| {'Maximize payoff' if point.objective == 'payoff' else 'Minimize cost'} "
+                f"| {_number(cost.fp)} | {_number(cost.fn)} "
+                f"| {_number(cost.tp)} | {_number(cost.tn)} |"
+            )
+        lines.extend(
+            (
+                "",
+                "## Confusion counts",
+                "",
+                "| Model | TP | FP | FN | TN |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            )
         )
-    lines.extend(
-        (
-            "",
-            "## Confusion counts",
-            "",
-            "| Model | TP | FP | FN | TN |",
-            "| --- | ---: | ---: | ---: | ---: |",
-        )
-    )
-    for name in metadata.model_names:
-        counts = report.confusions[name]
-        lines.append(
-            f"| {_text(name)} | {counts['TP']:,} | {counts['FP']:,} "
-            f"| {counts['FN']:,} | {counts['TN']:,} |"
-        )
+        for name in metadata.model_names:
+            counts = report.confusions[name]
+            lines.append(
+                f"| {_text(name)} | {counts['TP']:,} | {counts['FP']:,} "
+                f"| {counts['FN']:,} | {counts['TN']:,} |"
+            )
     lines.extend(
         (
             "",
             "## Leaderboard",
             "",
-            "Rates are shown as fractions. Bootstrap intervals are conditional on the listed "
-            "operating points; they do not correct for tuning on the same outcomes.",
+            (
+                "Residual = prediction - truth. Bootstrap intervals resample unweighted units and "
+                "apply observation weights inside each replicate."
+                if metadata.task == "regression"
+                else "Rates are shown as fractions. Bootstrap intervals are conditional on the "
+                "listed operating points; they do not correct for tuning on the same outcomes."
+            ),
             "",
             "| Model | Metric | Estimate | Interval | Direction |",
             "| --- | --- | ---: | --- | --- |",

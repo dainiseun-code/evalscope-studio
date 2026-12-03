@@ -68,6 +68,31 @@ def _es_holdout(y, groups, seed):
 """
 
 
+_REPLAY_REGRESSION = """\
+import numpy as np
+from sklearn.model_selection import GroupShuffleSplit, ShuffleSplit
+
+def _es_holdout(y, groups, seed):
+    discovery = np.zeros(len(y), dtype=bool)
+    verification = np.zeros(len(y), dtype=bool)
+    try:
+        if groups is None:
+            splitter = ShuffleSplit(n_splits=1, test_size=0.5, random_state=seed)
+            di, vi = next(splitter.split(y))
+        else:
+            if len(np.unique(groups)) < 2:
+                raise ValueError("at least two independent groups are required")
+            splitter = GroupShuffleSplit(n_splits=1, test_size=0.5, random_state=seed)
+            di, vi = next(splitter.split(y, y, groups))
+        if len(di) == 0 or len(vi) == 0:
+            raise ValueError("empty partition")
+        discovery[di], verification[vi] = True, True
+    except ValueError:
+        pass
+    return discovery, verification\
+"""
+
+
 def prediction_columns(context: AnalysisContext) -> dict[str, str]:
     """Names of model columns in the public aligned input, without clobbering base columns."""
     dataset = context.dataset
@@ -92,8 +117,15 @@ def prediction_columns(context: AnalysisContext) -> dict[str, str]:
 def truth_plan(context: AnalysisContext) -> PredicatePlan:
     """Encode positive truth using the loader's typed label mapping."""
     metadata = context.dataset.metadata
-    name, positive = metadata.y_true, metadata.label_mapping.positive
+    name = metadata.y_true
     p_name = _polars_name(name)
+    if metadata.task == "regression" or metadata.label_mapping is None:
+        return PredicatePlan(
+            pl.col(p_name).cast(pl.Float64),
+            f"pl.col({p_name!r}).cast(pl.Float64)",
+            f"df[{name!r}].astype('float64')",
+        )
+    positive = metadata.label_mapping.positive
     return PredicatePlan(
         pl.col(p_name) == pl.lit(positive),
         f"(pl.col({p_name!r}) == pl.lit({positive!r}))",
@@ -203,8 +235,10 @@ class _Compiler:
         if not 0 <= seed <= 2**32 - 1:
             raise ValueError("Slice seed must be between 0 and 2**32 - 1")
         dataset = self.context.dataset
+        task = dataset.metadata.task
         if seed not in self.partitions:
-            self.partitions[seed] = partition(dataset.y, dataset.groups, seed)
+            target = dataset.target_values if task == "regression" else dataset.y
+            self.partitions[seed] = partition(target, dataset.groups, seed, task=task)
         assignment = self.partitions[seed]
         if selection.population == "verification":
             mask, side = assignment.verification, 1
@@ -242,6 +276,10 @@ class _Compiler:
         return _combine(parts, conjunction=False)
 
     def chip(self, selection: RowFilter) -> PredicatePlan:
+        task = self.context.dataset.metadata.task
+        if isinstance(selection, (DecisionFilter, ConfusionFilter, DisagreementFilter)):
+            if task == "regression":
+                raise ValueError("Classification filters are not valid for regression")
         if isinstance(selection, DecisionFilter):
             decision = self.decision(selection.model)
             return decision if selection.positive else _not(decision)
@@ -270,8 +308,12 @@ class _Compiler:
             return self.rule(selection.predicate)
         parts = [self.rule(selection.predicate)]
         if selection.lens == "fnr":
+            if task == "regression":
+                raise ValueError("FNR slice filter is not valid for regression")
             parts.append(self.truth)
         elif selection.lens == "fpr":
+            if task == "regression":
+                raise ValueError("FPR slice filter is not valid for regression")
             parts.append(_not(self.truth))
         if selection.population != "all":
             parts.append(self.holdout(selection))
@@ -293,17 +335,25 @@ class _Compiler:
                 d_setup.append(comment)
         if self.partitions:
             note = "# Replay the evaluation split using the same scikit-learn version."
+            replay_code = _REPLAY_REGRESSION if metadata.task == "regression" else _REPLAY
+            y_dtype = "float" if metadata.task == "regression" else "bool"
             p_setup.extend(
                 (
                     note,
                     "",
-                    _REPLAY,
+                    replay_code,
                     "",
                     f"_es_y = df.select({self.truth.polars}).to_series().to_numpy()",
                 )
             )
             d_setup.extend(
-                (note, "", _REPLAY, "", f"_es_y = {self.truth.pandas}.to_numpy(dtype=bool)")
+                (
+                    note,
+                    "",
+                    replay_code,
+                    "",
+                    f"_es_y = {self.truth.pandas}.to_numpy(dtype={y_dtype})",
+                )
             )
             if (group := metadata.group_col) is not None:
                 p_setup.extend(

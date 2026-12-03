@@ -55,6 +55,9 @@ export function Leaderboard({ report }: { report: Overview }) {
                     : m.support != null
                       ? ` · n = ${fmt(m.support)}`
                       : ""}
+                  {m.weighted_support != null
+                    ? ` · w = ${fmt(m.weighted_support)}`
+                    : ""}
                 </small>
               </>
             );

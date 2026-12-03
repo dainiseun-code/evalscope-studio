@@ -1,7 +1,15 @@
 import type { Estimate, Point } from "./contracts";
 
 export type SliceLens =
-  "overall_error" | "fnr" | "fpr" | "brier" | "log_loss" | "model_b_regression";
+  | "overall_error"
+  | "fnr"
+  | "fpr"
+  | "brier"
+  | "log_loss"
+  | "model_b_regression"
+  | "abs_error"
+  | "sq_error"
+  | "signed_residual";
 export const lensNames: Record<SliceLens, string> = {
   overall_error: "Overall error",
   fnr: "False negative rate",
@@ -9,7 +17,24 @@ export const lensNames: Record<SliceLens, string> = {
   brier: "Brier loss",
   log_loss: "Log loss",
   model_b_regression: "Model B regressions",
+  abs_error: "Absolute error",
+  sq_error: "Squared error",
+  signed_residual: "Signed residual",
 };
+export const binaryLenses: SliceLens[] = [
+  "overall_error",
+  "fnr",
+  "fpr",
+  "brier",
+  "log_loss",
+  "model_b_regression",
+];
+export const regressionLenses: SliceLens[] = [
+  "abs_error",
+  "sq_error",
+  "signed_residual",
+  "model_b_regression",
+];
 type Literal = string | number | boolean | null;
 export type Predicate = {
   operator: string;
@@ -29,6 +54,9 @@ export interface SliceResult {
   reasons?: string[];
   discovery_support: number;
   verification_support: number;
+  weighted_discovery_support?: number | null;
+  weighted_support?: number | null;
+  weighted_complement_support?: number | null;
   discovery_mean?: number | null;
   discovery_lift?: number | null;
   verification_fraction?: number | null;

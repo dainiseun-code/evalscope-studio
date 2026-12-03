@@ -330,7 +330,23 @@ def _select(
     else:
         by_model = active
         spec = next(m for m in meta.models if m.name == active)
-        if spec.kind == "prob":
+        if spec.kind == "continuous":
+            p = context.dataset.scores[active][idx]
+            y_val = context.dataset.target_values[idx]
+            key = np.abs(p - y_val)
+            idx = idx[np.argsort(-key, kind="stable")]
+            truth = truth_plan(context)
+            pc.append(f"_y = df.select({truth.polars}).to_series().to_numpy()[_ix]")
+            dc.append(f"_y = np.asarray({truth.pandas}, dtype=float)[_ix]")
+            lines = [
+                f"# Largest absolute errors first for {active!r}.",
+                f"_p = df[{columns[active]!r}].to_numpy()[_ix].astype(float)",
+                "_key = np.abs(_p - _y)",
+                "_ix = _ix[np.argsort(-_key, kind='stable')]",
+            ]
+            pc.extend(lines)
+            dc.extend(lines)
+        elif spec.kind == "prob":
             p = context.dataset.scores[active][idx]
             y = context.dataset.y[idx]
             err = context.masks[active][idx] != y

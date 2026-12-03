@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 from pydantic import AliasChoices, BeforeValidator, Field, model_validator
 
 from ..chartdata import Calibration, Trends
-from ..config import Contract, Costs, EvalConfig, OpenProbability, Probability, SliceLens
+from ..config import Contract, Costs, EvalConfig, OpenProbability, Probability, SliceLens, TaskKind
 from ..metrics.thresholds import SolveResult
 from ..models import (
     DatasetMetadata,
@@ -57,6 +57,8 @@ class LoadRequest(Contract):
     id_col: Name | None = None
     group_col: Name | None = None
     time_col: Name | None = None
+    weight_col: Name | None = None
+    task: TaskKind = "binary"
     exclude_cols: list[Name] = Field(default_factory=list)
     pos_label: Label | None = None
     splitlint_report: Name | None = None
@@ -77,9 +79,12 @@ class LoadRequest(Contract):
                         self.id_col,
                         self.group_col,
                         self.time_col,
+                        self.weight_col,
                         self.pos_label,
+                        self.config,
                     )
                 )
+                or self.task != "binary"
                 or self.exclude_cols
             ):
                 raise ValueError("A preset already supplies its dataset mappings.")

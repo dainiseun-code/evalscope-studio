@@ -28,8 +28,12 @@ SCATTER_CAP = 256
 _SCORE_BIN_COUNT = 10
 _DELTA_BIN_COUNT = 21
 _PAIRED_METRICS = ("roc_auc", "average_precision", "brier", "log_loss", "f1", "accuracy")
+_REGRESSION_PAIRED_METRICS = ("mae", "rmse", "r2", "bias", "median_abs_error")
 SINGLE_MODEL_REASON = "Pairwise comparison requires a second model."
 _MIXED_OBJECTIVES_REASON = "Expected cost and expected payoff are not comparable objectives."
+_REGRESSION_QUADRANT_REASON = (
+    "Binary confusion quadrants and McNemar are not applicable to regression."
+)
 
 
 def mcnemar(b: int, c: int, *, clustered: bool = False) -> McNemar:
@@ -67,10 +71,16 @@ def sample_indices(total: int, cap: int, seed: int) -> NDArray[np.intp]:
     return np.asarray(np.sort(selected), dtype=np.intp)
 
 
-def _delta_histogram(delta: NDArray[np.float64]) -> DeltaHistogram:
+def _delta_histogram(
+    delta: NDArray[np.float64], *, lo_hi: tuple[float, float] | None = None
+) -> DeltaHistogram:
     # A zero-centered bin and symmetric outward edge ties make reversing a histogram exact.
     mids = _DELTA_BIN_COUNT // 2
-    edges = np.arange(-_DELTA_BIN_COUNT, _DELTA_BIN_COUNT + 1, 2) / _DELTA_BIN_COUNT
+    scale = 1.0
+    if lo_hi is not None:
+        max_abs = float(max(abs(lo_hi[0]), abs(lo_hi[1])))
+        scale = max_abs if max_abs > 0.0 else 1.0
+    edges = (np.arange(-_DELTA_BIN_COUNT, _DELTA_BIN_COUNT + 1, 2) / _DELTA_BIN_COUNT) * scale
     offsets = np.searchsorted(edges[mids + 1 : -1], np.abs(delta), side="right")
     positions = np.where(delta < 0, mids - offsets, mids + offsets)
     counts = np.bincount(positions, minlength=_DELTA_BIN_COUNT)
@@ -80,8 +90,13 @@ def _delta_histogram(delta: NDArray[np.float64]) -> DeltaHistogram:
     )
 
 
-def _score_bins(a: NDArray[np.float64], b: NDArray[np.float64]) -> ScoreBins:
-    edges = np.linspace(0.0, 1.0, _SCORE_BIN_COUNT + 1)
+def _score_bins(
+    a: NDArray[np.float64], b: NDArray[np.float64], *, bounds: tuple[float, float] = (0.0, 1.0)
+) -> ScoreBins:
+    lo, hi = bounds
+    if lo >= hi:
+        lo, hi = lo - 0.5, hi + 0.5
+    edges = np.linspace(lo, hi, _SCORE_BIN_COUNT + 1)
     values, _, _ = np.histogram2d(a, b, bins=(edges, edges))
     return ScoreBins(
         edges=tuple(float(v) for v in edges),
@@ -123,9 +138,35 @@ def _comparative_deltas(
 ) -> dict[str, MetricEstimate]:
     from .bootstrap import summarize
 
+    if context.dataset.metadata.task == "regression":
+        out: dict[str, MetricEstimate] = {}
+        for name in _REGRESSION_PAIRED_METRICS:
+            point = _point_delta(
+                name,
+                leaderboard[model_a][name],
+                leaderboard[model_b][name],
+                model_a=model_a,
+                model_b=model_b,
+            )
+            if draws is not None:
+                a_draws = draws[model_a].get(name)
+                b_draws = draws[model_b].get(name)
+                if a_draws is not None and b_draws is not None:
+                    point = summarize(
+                        point,
+                        b_draws - a_draws,
+                        level=context.config.interval_level,
+                        rounds=context.config.bootstrap_rounds,
+                        seed=context.config.seed,
+                        method=method,
+                        paired=True,
+                    )
+            out[name] = point
+        return out
+
     objective_a = context.points[model_a].objective
     objective_b = context.points[model_b].objective
-    out: dict[str, MetricEstimate] = {}
+    out = {}
     names: tuple[str, ...] = _PAIRED_METRICS
     if objective_a == objective_b:
         names += ("expected_cost" if objective_a == "cost" else "expected_payoff",)
@@ -178,6 +219,34 @@ def compare_pair(
     clustered: bool,
 ) -> PairedComparison:
     """Build an ordered full-population comparison from shared bootstrap draws."""
+    if context.dataset.metadata.task == "regression":
+        a_scores, b_scores = context.dataset.scores[model_a], context.dataset.scores[model_b]
+        diff = b_scores - a_scores
+        reg_histogram: DeltaHistogram | None = _delta_histogram(
+            diff, lo_hi=(float(np.min(diff)), float(np.max(diff)))
+        )
+        reg_scatter: tuple[tuple[float, float, int], ...] = ()
+        reg_bins: ScoreBins | None = None
+        if scatter_indices.size:
+            reg_scatter = tuple(
+                (float(a_scores[i]), float(b_scores[i]), 0) for i in scatter_indices
+            )
+        else:
+            lo = float(min(np.min(a_scores), np.min(b_scores)))
+            hi = float(max(np.max(a_scores), np.max(b_scores)))
+            reg_bins = _score_bins(a_scores, b_scores, bounds=(lo, hi))
+        return PairedComparison(
+            model_a=model_a,
+            model_b=model_b,
+            quadrants=None,
+            deltas=_comparative_deltas(context, leaderboard, model_a, model_b, draws, method),
+            mcnemar=None,
+            scatter=reg_scatter,
+            score_bins=reg_bins,
+            delta_histogram=reg_histogram,
+            reason=_REGRESSION_QUADRANT_REASON,
+        )
+
     a_correct, b_correct = correctness[model_a], correctness[model_b]
     both_right = int(np.count_nonzero(a_correct & b_correct))
     b = int(np.count_nonzero(a_correct)) - both_right
@@ -189,7 +258,8 @@ def compare_pair(
         only_b_right=c,
     )
     scatter: tuple[tuple[float, float, int], ...] = ()
-    bins = histogram = None
+    bins: ScoreBins | None = None
+    histogram: DeltaHistogram | None = None
     score_reason = None
     if all(context.points[name].method != "hard_label" for name in (model_a, model_b)):
         a_scores, b_scores = context.dataset.scores[model_a], context.dataset.scores[model_b]

@@ -20,7 +20,8 @@ if TYPE_CHECKING:
     from ..evaluation import AnalysisContext
 
 _ALL_ROWS_LENSES = frozenset(("overall_error", "brier", "log_loss", "model_b_regression"))
-_LOSS_LENSES = frozenset(("brier", "log_loss"))
+_LOSS_LENSES = frozenset(("brier", "log_loss", "abs_error", "sq_error", "signed_residual"))
+_REGRESSION_LENSES = frozenset(("abs_error", "sq_error", "signed_residual", "model_b_regression"))
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,48 @@ def _lens_population(
     if selected not in context.points:
         raise ValueError(f"Unknown model for slice discovery: {selected!r}")
     lens = lens if lens is not None else context.config.slice_lens
+    task = context.dataset.metadata.task
+    if task == "regression":
+        y_val = context.dataset.target_values
+        eligible = np.ones(len(y_val), dtype=np.bool_)
+        if lens == "overall_error":
+            lens = "abs_error"
+        if lens == "model_b_regression":
+            pair = pair if pair is not None else context.config.default_pair
+            if pair is None:
+                return _Lens(
+                    selected,
+                    lens,
+                    None,
+                    eligible,
+                    None,
+                    "Model B regression requires two models in an ordered pair.",
+                )
+            a, b = pair
+            if a == b or a not in context.points or b not in context.points:
+                raise ValueError("Model B regression requires two distinct declared models")
+            badness = np.abs(context.dataset.scores[b] - y_val) - np.abs(
+                context.dataset.scores[a] - y_val
+            )
+            return _Lens(b, lens, pair, eligible, badness)
+        if lens not in _REGRESSION_LENSES:
+            return _Lens(
+                selected,
+                lens,
+                None,
+                eligible,
+                None,
+                f"Slice lens {lens!r} is only applicable to classification.",
+            )
+        residuals = context.dataset.scores[selected] - y_val
+        if lens == "abs_error":
+            badness = np.abs(residuals)
+        elif lens == "sq_error":
+            badness = residuals * residuals
+        else:
+            badness = residuals
+        return _Lens(selected, lens, None, eligible, badness)
+
     y = context.dataset.y
     if lens in _ALL_ROWS_LENSES:
         eligible = np.ones(len(y), dtype=np.bool_)
@@ -53,7 +96,14 @@ def _lens_population(
     elif lens == "fpr":
         eligible = ~y
     else:
-        raise ValueError(f"Unknown slice lens: {lens!r}")
+        return _Lens(
+            selected,
+            lens,
+            None,
+            np.ones(len(y), dtype=np.bool_),
+            None,
+            f"Slice lens {lens!r} is only applicable to regression.",
+        )
 
     if lens == "model_b_regression":
         pair = pair if pair is not None else context.config.default_pair
@@ -93,6 +143,8 @@ def _estimate(
     *,
     support: int,
     denominator: int | None,
+    weighted_support: float | None = None,
+    weighted_denominator: float | None = None,
     binary: bool,
     interval: Interval | None = None,
 ) -> MetricEstimate | None:
@@ -105,6 +157,8 @@ def _estimate(
         direction="lower",
         support=support,
         denominator=denominator,
+        weighted_support=weighted_support,
+        weighted_denominator=weighted_denominator,
         interval=interval,
     )
 
@@ -118,25 +172,31 @@ def _result(
     seed: int,
     family_size: int,
     verification_n: int,
+    weighted_verification_n: float | None,
+    binary_lens: bool,
     holdout_reasons: tuple[str, ...],
     calibration_bias: float | None,
 ) -> SliceResult:
     lens = question.lens
-    binary = lens not in _LOSS_LENSES
     support = evidence.support
+    w_sup = evidence.weighted_support
     baseline = _estimate(
         lens,
         evidence.baseline,
         support=verification_n,
         denominator=verification_n,
-        binary=binary,
+        weighted_support=weighted_verification_n,
+        weighted_denominator=weighted_verification_n,
+        binary=binary_lens,
     )
     mean = _estimate(
         lens,
         evidence.mean,
         support=support,
         denominator=support,
-        binary=binary,
+        weighted_support=w_sup,
+        weighted_denominator=w_sup,
+        binary=binary_lens,
         interval=evidence.rate_interval,
     )
     lift = _estimate(
@@ -144,7 +204,9 @@ def _result(
         evidence.lift,
         support=support,
         denominator=None,
-        binary=binary,
+        weighted_support=w_sup,
+        weighted_denominator=None,
+        binary=binary_lens,
         interval=evidence.lift_interval,
     )
     verified = evidence.verified and not holdout_reasons
@@ -159,9 +221,12 @@ def _result(
         discovery_support=candidate.support,
         discovery_mean=candidate.mean,
         discovery_lift=candidate.lift,
+        weighted_discovery_support=candidate.weighted_support,
         verification_support=support,
+        weighted_support=w_sup,
         verification_fraction=support / verification_n if verification_n else None,
         complement_support=evidence.complement,
+        weighted_complement_support=evidence.weighted_complement,
         baseline=baseline,
         slice_estimate=mean,
         lift=lift,
@@ -189,11 +254,22 @@ def run_slices(
 ) -> SliceRun:
     """Discover and verify one declared lens at the existing operating point(s)."""
     dataset, settings = context.dataset, context.config
+    task = dataset.metadata.task
     question = _lens_population(context, model, lens, pair)
-    y, groups = dataset.y, dataset.groups
-    assignment = partition(y, groups, settings.seed) if assignment is None else assignment
+    y_target = dataset.target_values
+    y, groups, obs_w = dataset.y, dataset.groups, dataset.weights
+    assignment = (
+        partition(y_target if task == "regression" else y, groups, settings.seed, task=task)
+        if assignment is None
+        else assignment
+    )
     d, v = assignment.discovery, assignment.verification
-    if d.shape != y.shape or v.shape != y.shape or d.dtype != np.bool_ or v.dtype != np.bool_:
+    if (
+        d.shape != y_target.shape
+        or v.shape != y_target.shape
+        or d.dtype != np.bool_
+        or v.dtype != np.bool_
+    ):
         raise ValueError("slice partition must contain two aligned Boolean masks")
     if np.any(d & v) or (assignment.reason is None and not np.all(d | v)):
         raise ValueError("slice partition must assign each row to exactly one half")
@@ -201,8 +277,8 @@ def run_slices(
     dn, vn = int(np.count_nonzero(d)), int(np.count_nonzero(v))
     de, ve = d & question.eligible, v & question.eligible
     den, ven = int(np.count_nonzero(de)), int(np.count_nonzero(ve))
-    dp = float(np.mean(y[d])) if dn else None
-    vp = float(np.mean(y[v])) if vn else None
+    dp = (float(np.mean(y[d])) if dn else None) if task == "binary" else None
+    vp = (float(np.mean(y[v])) if vn else None) if task == "binary" else None
     dg = vg = None
     if groups is not None:
         dgroups, vgroups = np.unique(groups[d]), np.unique(groups[v])
@@ -243,6 +319,7 @@ def run_slices(
         )
     if reason is None and not dataset.features:
         reason = "No eligible feature columns are available for Discovery."
+    is_binary_lens = (question.lens not in _LOSS_LENSES) and (task == "binary")
     if reason is None and badness is not None:
         if ven == 0:
             reason = f"Verification has no {lens_rows} rows for this lens."
@@ -255,7 +332,13 @@ def run_slices(
             )
         frame = dataset.frame
         candidates, discovery_notes = discover(
-            frame, dataset.features, badness, de, full_discovery_n=dn, config=settings
+            frame,
+            dataset.features,
+            badness,
+            de,
+            full_discovery_n=dn,
+            config=settings,
+            sample_weights=obs_w,
         )
         notes.extend(discovery_notes)
         if not candidates:
@@ -270,20 +353,34 @@ def run_slices(
                 masks = [np.asarray(column.to_numpy(), dtype=np.bool_) for column in membership]
             else:
                 masks = [np.empty(0, dtype=np.bool_)] * len(candidates)
+            ve_weights = obs_w[ve] if obs_w is not None else None
             evidence = verify_family(
                 badness[ve],
                 masks,
-                binary=question.lens not in _LOSS_LENSES,
+                binary=is_binary_lens,
                 groups=groups[ve] if groups is not None else None,
+                sample_weights=ve_weights,
                 config=settings,
             )
             biases: list[float | None] = [None] * len(candidates)
-            if not holdout_reasons and context.points[question.model].method != "hard_label":
+            if (
+                task == "binary"
+                and not holdout_reasons
+                and context.points[question.model].method != "hard_label"
+            ):
                 bias = dataset.scores[question.model][ve] - y[ve]
-                biases = [
-                    float(np.mean(bias[mask])) if ev.verified else None
-                    for mask, ev in zip(masks, evidence, strict=True)
-                ]
+                for idx_c, (mask, ev) in enumerate(zip(masks, evidence, strict=True)):
+                    if ev.verified:
+                        if ve_weights is not None:
+                            ws = float(np.sum(ve_weights[mask]))
+                            biases[idx_c] = (
+                                float(np.sum(ve_weights[mask] * bias[mask]) / ws)
+                                if ws > 0.0
+                                else None
+                            )
+                        else:
+                            biases[idx_c] = float(np.mean(bias[mask]))
+            w_ven = float(np.sum(ve_weights)) if ve_weights is not None else None
             results = tuple(
                 _result(
                     candidate,
@@ -293,10 +390,12 @@ def run_slices(
                     seed=settings.seed,
                     family_size=len(candidates),
                     verification_n=ven,
+                    weighted_verification_n=w_ven,
+                    binary_lens=is_binary_lens,
                     holdout_reasons=tuple(holdout_reasons),
-                    calibration_bias=bias,
+                    calibration_bias=bias_val,
                 )
-                for candidate, ev, bias in zip(candidates, evidence, biases, strict=True)
+                for candidate, ev, bias_val in zip(candidates, evidence, biases, strict=True)
             )
 
     return SliceRun(

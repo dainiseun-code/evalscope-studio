@@ -13,7 +13,13 @@ import type {
   SavedFilter,
   SnapshotState,
 } from "./api/snapshotTypes";
-import { lensNames, type SliceInspection, type SliceLens } from "./api/slices";
+import {
+  binaryLenses,
+  lensNames,
+  regressionLenses,
+  type SliceInspection,
+  type SliceLens,
+} from "./api/slices";
 import type { View } from "./api/liveTypes";
 import { ChipBar, RowTable } from "./ExplorerParts";
 import { OverviewView } from "./OverviewView";
@@ -265,6 +271,7 @@ export function SnapshotWorkspace({
   reportJSON: () => string;
 }) {
   const names = modelNames(report),
+    isRegression = report.metadata?.task === "regression",
     savedPair = state.pair ?? report.config?.default_pair;
   const [view, setView] = useState<View | "explorer">(
     state.active_view && Object.hasOwn(titles, state.active_view)
@@ -431,7 +438,7 @@ export function SnapshotWorkspace({
               aria-pressed={view === k}
               onClick={() => setView(k)}
             >
-              {title}
+              {k === "calibration" && isRegression ? "Residual trends" : title}
             </button>
           ),
         )}
@@ -579,13 +586,13 @@ export function SnapshotWorkspace({
                   value={lens}
                   onChange={(e) => setLens(e.target.value as SliceLens)}
                 >
-                  {Object.entries(lensNames).map(([k, s]) => (
+                  {(isRegression ? regressionLenses : binaryLenses).map((k) => (
                     <option
                       key={k}
                       value={k}
                       disabled={!runs.some((r) => r.lens === k)}
                     >
-                      {s}
+                      {lensNames[k]}
                     </option>
                   ))}
                 </select>

@@ -13,6 +13,7 @@ import {
 
 export function pointLabel(p?: Point) {
   if (!p) return "Captured operating point (details unavailable)";
+  if (p.method === "continuous") return "Continuous regression · prediction − truth";
   const label =
     p.method === "capacity"
       ? `Top ${fmt(p.capacity_rows)} rows${p.cutoff != null ? ` · cutoff ${p.cutoff}` : ""} · ties by ${p.tie_rule?.replaceAll("_", " ") ?? "recorded policy"}`
@@ -195,9 +196,79 @@ export function OverviewView({
   onInspectAlerts?: (model: string) => void;
 }) {
   const names = modelNames(report),
+    isRegression = report.metadata?.task === "regression",
+    selectedModel = activeModel && names.includes(activeModel) ? activeModel : names[0],
+    parity = selectedModel ? report.parity?.[selectedModel] : undefined,
+    qq = selectedModel ? report.residual_qq?.[selectedModel] : undefined,
     curves = names.flatMap((name) =>
       report.curves?.[name] ? [[name, report.curves[name]] as const] : [],
     );
+  if (isRegression) {
+    const lo = parity?.min_val ?? 0,
+      hi = parity?.max_val ?? 1,
+      qqObs = qq?.observed ?? [],
+      qqTheo = qq?.theoretical ?? [],
+      qqLo = qqTheo[0] ?? -3,
+      qqHi = qqTheo[qqTheo.length - 1] ?? 3;
+    return (
+      <div className="view-stack">
+        <Leaderboard report={report} />
+        <section>
+          <h2>Parity &amp; residual diagnostics{selectedModel ? ` · ${selectedModel}` : ""}</h2>
+          <p>
+            Residual = prediction − truth.
+            {report.metadata?.weight_col
+              ? ` Weighted by ${report.metadata.weight_col}.`
+              : ""}
+          </p>
+          <div className="chart-pair">
+            {parity?.points?.length ? (
+              <PopulationChart
+                title="Parity plot (prediction vs truth)"
+                kind="scatter"
+                xLabel="Observed truth"
+                yLabel="Predicted value"
+                series={[
+                  { name: selectedModel ?? "Model", points: parity.points },
+                  { name: "y = x", points: [[lo, lo], [hi, hi]] },
+                ]}
+              />
+            ) : parity?.bins?.length ? (
+              <p>
+                Row-level parity scatter omitted (redacted). Binned population
+                counts captured across [{fmt(lo)}, {fmt(hi)}].
+              </p>
+            ) : (
+              <p>No parity summary captured.</p>
+            )}
+            {qqTheo.length && qqObs.length ? (
+              <PopulationChart
+                title="Residual Q–Q plot"
+                kind="line"
+                xLabel="Theoretical normal quantile"
+                yLabel="Standardized residual quantile"
+                series={[
+                  {
+                    name: "Observed quantiles",
+                    points: qqTheo.map((t, i) => [t, qqObs[i]]),
+                  },
+                  {
+                    name: "Normal reference",
+                    points: [
+                      [qqLo, qqLo],
+                      [qqHi, qqHi],
+                    ],
+                  },
+                ]}
+              />
+            ) : (
+              <p>No residual Q–Q summary captured.</p>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
   return (
     <div className="view-stack">
       <Leaderboard report={report} />

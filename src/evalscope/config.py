@@ -8,7 +8,18 @@ Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 OpenProbability = Annotated[float, Field(gt=0, lt=1, allow_inf_nan=False)]
 PositiveCount = Annotated[int, Field(gt=0)]
 NonNegativeCount = Annotated[int, Field(ge=0)]
-SliceLens = Literal["overall_error", "fnr", "fpr", "brier", "log_loss", "model_b_regression"]
+TaskKind = Literal["binary", "regression"]
+SliceLens = Literal[
+    "overall_error",
+    "fnr",
+    "fpr",
+    "brier",
+    "log_loss",
+    "model_b_regression",
+    "abs_error",
+    "sq_error",
+    "signed_residual",
+]
 
 
 class Contract(BaseModel):
@@ -25,6 +36,7 @@ class Costs(Contract):
 
 
 class EvalConfig(Contract):
+    task: TaskKind = "binary"
     seed: Annotated[int, Field(ge=0, le=2**32 - 1)] = 42
     bootstrap_rounds: PositiveCount = 500
     interval_level: OpenProbability = 0.95

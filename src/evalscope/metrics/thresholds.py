@@ -28,10 +28,16 @@ class PreparedScores:
     alerts: Ints  # counts below include all-negative sentinel at index 0
     tp: Ints
     fp: Ints
+    w_alerts: Floats | None = None
+    w_tp: Floats | None = None
+    w_fp: Floats | None = None
 
 
 def prepare_scores(
-    y: ArrayLike, scores: ArrayLike, ordinals: ArrayLike | None = None
+    y: ArrayLike,
+    scores: ArrayLike,
+    ordinals: ArrayLike | None = None,
+    weights: ArrayLike | None = None,
 ) -> PreparedScores:
     truth = np.asarray(y, dtype=np.bool_)
     prob = np.asarray(scores, dtype=np.float64)
@@ -47,13 +53,35 @@ def prepare_scores(
         or ordinal.shape != prob.shape
     ):
         raise ValueError("expected nonempty aligned truth, score and ordinal vectors")
+    w = None if weights is None else np.asarray(weights, dtype=np.float64)
+    if w is not None and (w.shape != truth.shape or np.any(w < 0) or float(np.sum(w)) <= 0):
+        raise ValueError("weights must align with truth and have positive total")
     order = np.lexsort((ordinal, -prob)).astype(np.int64, copy=False)
     sorted_prob = prob[order]
     starts = np.r_[0, np.flatnonzero(sorted_prob[:-1] != sorted_prob[1:]) + 1]
     alerts = np.r_[starts, truth.size]
     tp = np.r_[0, np.cumsum(truth[order], dtype=np.int64)[alerts[1:] - 1]]
+    w_alerts: Floats | None = None
+    w_tp: Floats | None = None
+    w_fp: Floats | None = None
+    if w is not None:
+        w_ord = w[order]
+        w_alerts = np.r_[0.0, np.cumsum(w_ord, dtype=np.float64)[alerts[1:] - 1]]
+        w_tp = np.r_[0.0, np.cumsum(w_ord * truth[order], dtype=np.float64)[alerts[1:] - 1]]
+        w_fp = w_alerts - w_tp
+        for arr in (w_alerts, w_tp, w_fp):
+            arr.flags.writeable = False
     arrays = PreparedScores(
-        order, ordinal[order], starts, sorted_prob[starts], alerts, tp, alerts - tp
+        order,
+        ordinal[order],
+        starts,
+        sorted_prob[starts],
+        alerts,
+        tp,
+        alerts - tp,
+        w_alerts=w_alerts,
+        w_tp=w_tp,
+        w_fp=w_fp,
     )
     for a in (
         arrays.order,
@@ -134,7 +162,7 @@ def solve(
 ) -> SolveResult:
     p = prepared
     tp, fp, a = p.tp, p.fp, p.alerts
-    n, pos = int(a[-1]), int(tp[-1])
+    n = int(a[-1])
     if not 0 <= floor <= 1 or not 0 <= capacity_percent <= 100:
         raise ValueError("floor must be in [0,1] and capacity_percent in [0,100]")
     if method == "top_k":
@@ -155,18 +183,33 @@ def solve(
         )
         return SolveResult(point=point, achieved=k / n, alert_count=k)
     if method in {"min_cost", "max_payoff"}:
-        i, achieved = _exact_cost_optimum(p, costs, method == "max_payoff")
+        if p.w_tp is not None and p.w_fp is not None:
+            w_tp, w_fp = p.w_tp, p.w_fp
+            w_pos, w_neg = float(w_tp[-1]), float(w_fp[-1])
+            w_fn, w_tn = w_pos - w_tp, w_neg - w_fp
+            totals = (w_tp * costs.tp + w_fp * costs.fp + w_fn * costs.fn + w_tn * costs.tn) / (
+                w_pos + w_neg
+            )
+            i = int(np.argmax(totals) if method == "max_payoff" else np.argmin(totals))
+            achieved = float(totals[i])
+        else:
+            i, achieved = _exact_cost_optimum(p, costs, method == "max_payoff")
     else:
+        wtp = p.w_tp if p.w_tp is not None else tp.astype(np.float64)
+        wfp = p.w_fp if p.w_fp is not None else fp.astype(np.float64)
+        wa = p.w_alerts if p.w_alerts is not None else a.astype(np.float64)
+        wpos = float(wtp[-1])
+        wn = float(wa[-1])
         with np.errstate(invalid="ignore", divide="ignore"):
             if method == "max_f1":
-                obj = 2 * tp / (a + pos)
+                obj = 2 * wtp / (wa + wpos)
             elif method == "youden":
                 # A common denominator keeps mathematically tied objectives tied.
-                obj = (tp * (n - pos) - fp * pos) / (pos * (n - pos))
+                obj = (wtp * (wn - wpos) - wfp * wpos) / (wpos * (wn - wpos))
             elif method == "precision_floor":
-                obj = np.where(tp / a >= floor, tp / pos, np.nan)
+                obj = np.where(wtp / wa >= floor, wtp / wpos, np.nan)
             elif method == "recall_floor":
-                obj = np.where(tp / pos >= floor, tp / a, np.nan)
+                obj = np.where(wtp / wpos >= floor, wtp / wa, np.nan)
             else:
                 raise ValueError(f"unknown solver: {method}")
         if not np.any(np.isfinite(obj)):
@@ -197,7 +240,23 @@ def sweep(prepared: PreparedScores, *, costs: Costs = DEFAULT_COSTS) -> tuple[Sw
     for t, i in zip(grid, idx, strict=True):
         tp, fp = int(prepared.tp[i]), int(prepared.fp[i])
         fn, tn = pos - tp, neg - fp
-        alerts = tp + fp
+        if prepared.w_tp is not None and prepared.w_fp is not None:
+            wtp, wfp = float(prepared.w_tp[i]), float(prepared.w_fp[i])
+            wpos, wneg = float(prepared.w_tp[-1]), float(prepared.w_fp[-1])
+            wfn, wtn = wpos - wtp, wneg - wfp
+            walerts = wtp + wfp
+            prec = wtp / walerts if walerts > 0 else None
+            rec = wtp / wpos if wpos > 0 else None
+            f1_val = 2 * wtp / (walerts + wpos) if (walerts + wpos) > 0 else None
+            mv = float(
+                (wtp * costs.tp + wfp * costs.fp + wfn * costs.fn + wtn * costs.tn) / (wpos + wneg)
+            )
+        else:
+            alerts = tp + fp
+            prec = tp / alerts if alerts else None
+            rec = tp / pos if pos else None
+            f1_val = 2 * tp / (alerts + pos) if alerts + pos else None
+            mv = float((tp * ct + fp * cf + fn * cn + tn * cz) / (pos + neg))
         points.append(
             SweepPoint(
                 threshold=float(t),
@@ -205,10 +264,10 @@ def sweep(prepared: PreparedScores, *, costs: Costs = DEFAULT_COSTS) -> tuple[Sw
                 FP=fp,
                 FN=fn,
                 TN=tn,
-                precision=tp / alerts if alerts else None,
-                recall=tp / pos if pos else None,
-                f1=2 * tp / (alerts + pos) if alerts + pos else None,
-                mean_value=float((tp * ct + fp * cf + fn * cn + tn * cz) / (pos + neg)),
+                precision=prec,
+                recall=rec,
+                f1=f1_val,
+                mean_value=mv,
             )
         )
     return tuple(points)

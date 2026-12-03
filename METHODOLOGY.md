@@ -213,6 +213,12 @@ development measurements, not sizes inferred from package metadata.
 | `credit-showdown` | 1,503,583 | 404,629 |
 | `imbalanced-fraud` | 1,173,641 | 319,041 |
 
+## Regression and sample weights (v1.1)
+
+For `task="regression"`, residuals are defined as `residual = prediction − truth` so positive residuals indicate overprediction. Reported metrics are MAE (`mean |r|`), RMSE (`sqrt(mean r²)`), `R²` (`1 − SSE/SST`, unavailable when truth variance is zero), mean bias (`mean r`), and median absolute error. Overview displays a parity plot (`prediction` vs `truth`, replaced by a binned 2D summary under `--no-samples`), a residual Q–Q plot against standard normal quantiles, and UTC residual trends (`mae`, `rmse`, `bias`).
+
+When `--weight-col` is supplied, weights must be finite, nonnegative, and have a strictly positive sum; the weight column is excluded from candidate slice features. Normalized estimands (rates, Brier, log-loss, ROC-AUC, step-AP, calibration ECE/MCE/Murphy, regression MAE/RMSE/R²/bias/median_abs_error, and slice means/lifts) use observation weights, while `Top-K` capacity remains a row count. Bootstrap inference draws unweighted row or cluster indices under the declared scheme **and then applies observation weights inside each replicate**, avoiding double-weighting of both selection and contribution. Both raw row `support` and `weighted_support` are reported, and weighted slices use weighted bootstrap uncertainty rather than integer Wilson or Fisher counts.
+
 ## Benchmarks and performance
 
 All scale benchmarks (`tests/test_benchmarks.py`) run with default v1.0 settings (`seed=42`, `bootstrap_rounds=500`, `interval_level=0.95`, `min_slice_support=50`, `min_verification_groups=30`, `fdr=0.05`, `max_sample_rows=200`, cluster mode across 4,000 groups, 2 models, 1 pair) on Apple Silicon macOS (8 logical CPUs), Python 3.12.12, Polars 2.2.0, NumPy 2.5.5:

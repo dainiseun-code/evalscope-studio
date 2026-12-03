@@ -124,9 +124,14 @@ function Finding({
         </span>
       </header>
       <p>
-        Discovery: {fmt(r.discovery_support)} of {fmt(run.discovery_eligible)}{" "}
-        eligible rows · Verification: {fmt(r.verification_support)} of{" "}
-        {fmt(run.verification_eligible)} eligible rows (
+        Discovery: {fmt(r.discovery_support)}
+        {r.weighted_discovery_support != null
+          ? ` (w = ${fmt(r.weighted_discovery_support)})`
+          : ""}{" "}
+        of {fmt(run.discovery_eligible)} eligible rows · Verification:{" "}
+        {fmt(r.verification_support)}
+        {r.weighted_support != null ? ` (w = ${fmt(r.weighted_support)})` : ""}{" "}
+        of {fmt(run.verification_eligible)} eligible rows (
         {percent(r.verification_fraction)}).
       </p>
       <LiftComparison r={r} />

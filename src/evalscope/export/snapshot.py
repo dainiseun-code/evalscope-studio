@@ -33,7 +33,12 @@ def render_html(report: EvaluationReport) -> str:
     if template.count(marker) != 1:
         raise RuntimeError("Snapshot build is missing its single JSON slot")
     payload = (
-        EvalSnapshot(report=report, state=report.captured_state, markdown=report.to_markdown())
+        EvalSnapshot(
+            schema_version=report.schema_version,
+            report=report,
+            state=report.captured_state,
+            markdown=report.to_markdown(),
+        )
         .model_dump_json()
         .replace("<", "\\u003c")
     )

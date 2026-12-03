@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
-from .chartdata import Calibration, Curves, SweepPoint, Trends
-from .config import EvalConfig
+from .chartdata import Calibration, Curves, ParitySummary, ResidualQQ, SweepPoint, Trends
+from .config import EvalConfig, TaskKind
 from .loader import AlignedDataset, load_dataset
 from .metrics.calibration import calibration
 from .metrics.classification import classify
@@ -21,6 +21,7 @@ from .metrics.comparison import (
     reverse_comparison,
     sample_indices,
 )
+from .metrics.regression import regress, regression_trends
 from .metrics.thresholds import PreparedScores, decision_mask, default_point, prepare_scores, sweep
 from .metrics.trends import trends
 from .models import (
@@ -32,6 +33,7 @@ from .models import (
     PairedComparison,
     PathInput,
     SamplePrivacy,
+    SchemaVersion,
     SliceRun,
 )
 
@@ -81,8 +83,19 @@ def prepare_context(
     points = {}
     for model in metadata.models:
         name, scores = model.name, dataset.scores[model.name]
+        if metadata.task == "regression":
+            point = overrides.get(name) or OperatingPoint(
+                model=name, method="continuous", decision_rule="identity", costs=settings.costs
+            )
+            if point.model != name or point.method != "continuous":
+                raise ValueError(f"Operating point is not applicable to regression model {name!r}")
+            points[name] = point
+            masks[name] = np.zeros(len(scores), dtype=np.bool_)
+            continue
         if name not in rankings and model.kind == "prob":
-            rankings[name] = prepare_scores(dataset.y, scores, dataset.ordinals)
+            rankings[name] = prepare_scores(
+                dataset.y, scores, dataset.ordinals, weights=dataset.weights
+            )
         point = overrides.get(name) or default_point(
             name, model.kind, settings.threshold, settings.costs
         )
@@ -92,6 +105,8 @@ def prepare_context(
         masks[name] = decision_mask(scores, dataset.ordinals, point)
         if point.method == "capacity" and int(masks[name].sum()) != point.capacity_rows:
             raise ValueError("Capacity boundary does not describe this evaluation population")
+    if settings.task != metadata.task:
+        settings = settings.model_copy(update={"task": metadata.task})
     return AnalysisContext(dataset, settings, points, masks, rankings)
 
 
@@ -105,8 +120,10 @@ def evaluate(
     id_col: str | None = None,
     group_col: str | None = None,
     time_col: str | None = None,
+    weight_col: str | None = None,
     exclude_cols: Sequence[str] = (),
     pos_label: Label | None = None,
+    task: TaskKind | None = None,
     display_name: str | None = None,
     splitlint_report: PathInput | None = None,
     config: EvalConfig | None = None,
@@ -114,9 +131,10 @@ def evaluate(
     inference: bool = True,
     include_slices: bool = True,
 ) -> EvaluationReport:
-    """Evaluate ordered binary predictions without starting a server."""
+    """Evaluate ordered binary or regression predictions without starting a server."""
     from .export.projection import project
 
+    resolved_task: TaskKind = task or (config.task if config is not None else "binary")
     report = analyze_dataset(
         load_dataset(
             data,
@@ -127,8 +145,10 @@ def evaluate(
             id_col=id_col,
             group_col=group_col,
             time_col=time_col,
+            weight_col=weight_col,
             exclude_cols=exclude_cols,
             pos_label=pos_label,
+            task=resolved_task,
             display_name=display_name,
             splitlint_report=splitlint_report,
         ),
@@ -173,8 +193,13 @@ def analyze_context(
 
     dataset, settings = context.dataset, context.config
     metadata = dataset.metadata
+    task = metadata.task
+    weights = dataset.weights
     y = dataset.y
-    total = len(y)
+    y_target = dataset.target_values
+    total = len(y_target)
+    cap = settings.effective_sample_cap
+    scatter_indices = sample_indices(total, cap, settings.seed)
     confusions: dict[str, ConfusionCounts] = {}
     leaderboard: dict[str, dict[str, MetricEstimate]] = {}
     correctness: dict[str, NDArray[np.bool_]] = {}
@@ -182,9 +207,20 @@ def analyze_context(
     sweeps: dict[str, tuple[SweepPoint, ...]] = {}
     calibrations: dict[str, dict[str, Calibration]] = {}
     trend_results: dict[str, Trends] = {}
+    parities: dict[str, ParitySummary] = {}
+    qq_results: dict[str, ResidualQQ] = {}
     for model in metadata.models:
         name, kind = model.name, model.kind
         scores = dataset.scores[name]
+        if task == "regression":
+            leaderboard[name], parities[name], qq_results[name] = regress(
+                y_target, scores, weights=weights, scatter_indices=scatter_indices
+            )
+            trend_results[name] = regression_trends(
+                y_target, scores, dataset.times, weights=weights
+            )
+            correctness[name] = np.zeros(total, dtype=np.bool_)
+            continue
         pred = context.masks[name]
         prepared = context.prepared.get(name)
         confusions[name], leaderboard[name], curves[name] = classify(
@@ -195,19 +231,31 @@ def analyze_context(
             costs=context.points[name].costs,
             prepared=prepared,
             objective=context.points[name].objective,
+            weights=weights,
         )
         sweeps[name] = (
             sweep(prepared, costs=context.points[name].costs) if prepared is not None else ()
         )
         calibrations[name] = {
             "uniform": calibration(
-                y, scores, kind=kind, strategy="uniform", bins=settings.calibration_bins
+                y,
+                scores,
+                kind=kind,
+                strategy="uniform",
+                bins=settings.calibration_bins,
+                weights=weights,
             ),
             "quantile": calibration(
-                y, scores, kind=kind, strategy="quantile", bins=settings.calibration_bins
+                y,
+                scores,
+                kind=kind,
+                strategy="quantile",
+                bins=settings.calibration_bins,
+                weights=weights,
             ),
         }
         uniform = calibrations[name]["uniform"]
+        w_total = float(np.sum(weights)) if weights is not None else None
         leaderboard[name]["ece"] = MetricEstimate(
             metric_id="ece",
             value=uniform.ece,
@@ -215,12 +263,17 @@ def analyze_context(
             direction="lower",
             support=total,
             denominator=total,
+            weighted_support=w_total,
+            weighted_denominator=w_total,
             reason=uniform.reason,
         )
-        trend_results[name] = trends(y, scores, pred, dataset.times, kind=kind)
+        trend_results[name] = trends(y, scores, pred, dataset.times, kind=kind, weights=weights)
         correctness[name] = y == pred
 
-    method = "stratified" if dataset.groups is None else "cluster"
+    if task == "regression":
+        method = "row" if dataset.groups is None else "cluster"
+    else:
+        method = "stratified" if dataset.groups is None else "cluster"
     draws = bootstrap_metrics(context) if inference else None
     if draws is not None:
         for name, estimates in leaderboard.items():
@@ -240,8 +293,6 @@ def analyze_context(
     if (active_pair := settings.default_pair) is not None:
         pairs.remove((min(active_pair), max(active_pair)))
         pairs.insert(0, active_pair)
-    cap = settings.effective_sample_cap
-    scatter_indices = sample_indices(total, cap, settings.seed)
     repeated_clusters = dataset.groups is not None and int(np.max(dataset.groups)) + 1 < total
     comparisons = tuple(
         compare_pair(
@@ -262,7 +313,9 @@ def analyze_context(
         from .metrics.slice_discovery import partition
         from .metrics.slices import run_slices
 
-        assignment = partition(y, dataset.groups, settings.seed)
+        assignment = partition(
+            y_target if task == "regression" else y, dataset.groups, settings.seed, task=task
+        )
         main_run = run_slices(context, assignment=assignment, retuned=retuned)
         slice_runs = (main_run,)
         if settings.default_pair is not None and settings.slice_lens != "model_b_regression":
@@ -271,7 +324,11 @@ def analyze_context(
             )
             slice_runs += (regression,)
 
+    schema_ver: SchemaVersion = (
+        "1.1" if (task == "regression" or metadata.weight_col is not None) else "1.0"
+    )
     report = EvaluationReport(
+        schema_version=schema_ver,
         metadata=metadata,
         config=settings,
         operating_points=context.points,
@@ -281,6 +338,8 @@ def analyze_context(
         sweeps=sweeps,
         calibration=calibrations,
         trends=trend_results,
+        parity=parities,
+        residual_qq=qq_results,
         comparisons=comparisons,
         comparison_reason=None if pairs else SINGLE_MODEL_REASON,
         slice_runs=slice_runs,

@@ -60,11 +60,15 @@ class Calibration(Contract):
 class TrendPeriod(Contract):
     start: str
     count: NonNegativeCount
-    prevalence: FiniteFloat
+    prevalence: FiniteFloat | None = None
     mean_score: FiniteFloat | None = None
     roc_auc: FiniteFloat | None = None
     average_precision: FiniteFloat | None = None
     f1: FiniteFloat | None = None
+    mae: FiniteFloat | None = None
+    rmse: FiniteFloat | None = None
+    bias: FiniteFloat | None = None
+    weight_sum: FiniteFloat | None = None
 
 
 class Trends(Contract):
@@ -72,3 +76,17 @@ class Trends(Contract):
     periods: tuple[TrendPeriod, ...] = ()
     invalid_times: NonNegativeCount = 0
     reason: str | None = None
+
+
+class ParitySummary(Contract):
+    points: tuple[tuple[float, float], ...] = ()
+    bins: tuple[tuple[int, ...], ...] = ()
+    x_edges: tuple[float, ...] = ()
+    y_edges: tuple[float, ...] = ()
+    min_val: FiniteFloat | None = None
+    max_val: FiniteFloat | None = None
+
+
+class ResidualQQ(Contract):
+    theoretical: tuple[float, ...] = ()
+    observed: tuple[float, ...] = ()

@@ -12,7 +12,7 @@ from typing import Annotated, Any, NoReturn
 import polars as pl
 import typer
 
-from .config import EvalConfig
+from .config import EvalConfig, TaskKind
 from .csvio import scan_csv_path
 from .evaluation import evaluate, launch
 from .export.snapshot import write_atomic
@@ -34,6 +34,10 @@ ModelFile = Annotated[
 Id = Annotated[str | None, typer.Option(help="Unique ID column (required for joined inputs).")]
 Group = Annotated[str | None, typer.Option(help="Cluster ID column for grouped inference.")]
 Time = Annotated[str | None, typer.Option(help="Date or timestamp column for trends.")]
+Weight = Annotated[
+    str | None, typer.Option("--weight-col", help="Nonnegative sample weight column.")
+]
+TaskOpt = Annotated[TaskKind, typer.Option("--task", help="Evaluation task: binary or regression.")]
 Exclude = Annotated[
     list[str] | None, typer.Option("--exclude-col", help="Exclude a feature column. Repeat.")
 ]
@@ -95,8 +99,10 @@ def _inputs(
     id_col: str | None,
     group_col: str | None,
     time_col: str | None,
+    weight_col: str | None,
     exclude_col: list[str] | None,
     pos_label: str | None,
+    task: TaskKind,
     splitlint_report: Path | None,
     setup_allowed: bool,
 ) -> _Inputs:
@@ -110,6 +116,7 @@ def _inputs(
                 id_col,
                 group_col,
                 time_col,
+                weight_col,
                 exclude_col,
                 pos_label,
                 splitlint_report,
@@ -128,6 +135,8 @@ def _inputs(
         "id_col": id_col,
         "group_col": group_col,
         "time_col": time_col,
+        "weight_col": weight_col,
+        "task": task,
         "exclude_cols": tuple(exclude_col or ()),
         "splitlint_report": splitlint_report,
     }
@@ -235,8 +244,10 @@ def open_studio(
     id_col: Id = None,
     group_col: Group = None,
     time_col: Time = None,
+    weight_col: Weight = None,
     exclude_col: Exclude = None,
     pos_label: PosLabel = None,
+    task: TaskOpt = "binary",
     splitlint_report: Badge = None,
     max_sample_rows: Cap = None,
     no_samples: Redact = False,
@@ -254,12 +265,14 @@ def open_studio(
             id_col=id_col,
             group_col=group_col,
             time_col=time_col,
+            weight_col=weight_col,
             exclude_col=exclude_col,
             pos_label=pos_label,
+            task=task,
             splitlint_report=splitlint_report,
             setup_allowed=True,
         )
-        cfg = _settings(max_sample_rows, no_samples)
+        cfg = _settings(max_sample_rows, no_samples, EvalConfig(task=task))
         _serve(launch(data, config=cfg, port=port, no_open=no_open, **source.evaluation_options()))
     except _CLI_ERRORS as error:
         _fail(error)
@@ -298,8 +311,10 @@ def report(
     id_col: Id = None,
     group_col: Group = None,
     time_col: Time = None,
+    weight_col: Weight = None,
     exclude_col: Exclude = None,
     pos_label: PosLabel = None,
+    task: TaskOpt = "binary",
     splitlint_report: Badge = None,
     max_sample_rows: Cap = None,
     no_samples: Redact = False,
@@ -320,14 +335,16 @@ def report(
             id_col=id_col,
             group_col=group_col,
             time_col=time_col,
+            weight_col=weight_col,
             exclude_col=exclude_col,
             pos_label=pos_label,
+            task=task,
             splitlint_report=splitlint_report,
             setup_allowed=False,
         )
         outputs = tuple(path for path in (html, json_path, markdown) if path is not None)
         _check_outputs(source.paths, outputs)
-        cfg = _settings(max_sample_rows, no_samples)
+        cfg = _settings(max_sample_rows, no_samples, EvalConfig(task=task))
         result = evaluate(data, config=cfg, **source.evaluation_options())
         if html is not None:
             result.to_html(html)

@@ -43,7 +43,7 @@ evalscope-studio report preds.csv \
   --markdown leaderboard.md
 ```
 
-Pass `--no-samples` to strip all raw example rows and individual score scatter points from both JSON and HTML outputs while preserving aggregate summaries, 2D score histograms, and verified slice statistics. Run `evalscope-studio schema` to print the versioned JSON Schema of `EvaluationReport`.
+Pass `--no-samples` to strip all raw example rows and individual score scatter points from both JSON and HTML outputs while preserving aggregate summaries, 2D score histograms, and verified slice statistics. Pass `--task regression` for continuous targets (`residual = prediction - truth`) and `--weight-col WEIGHT` for sample-weighted evaluation. Run `evalscope-studio schema` to print the versioned JSON Schema of `EvaluationReport`.
 
 ### Python API
 

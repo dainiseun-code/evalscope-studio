@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "evalscope-studio"
-version = "1.0.0"
+version = "1.1.0"
 description = "Local ML error analysis and model comparison studio"
 readme = "README.md"
 requires-python = ">=3.11"

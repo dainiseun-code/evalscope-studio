@@ -18,12 +18,14 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.responses import FileResponse
 from starlette.types import Receive, Scope, Send
 
+from ..chartdata import Calibration
 from ..config import EvalConfig, SliceLens
 from ..evaluation import AnalysisContext, analyze_context
 from ..inspection import InspectResult, inspect_dataset
 from ..loader import load_dataset
 from ..metrics.calibration import calibration
 from ..metrics.classification import HARD_REASON
+from ..metrics.regression import regression_trends
 from ..metrics.slice_discovery import partition
 from ..metrics.slices import run_slices
 from ..metrics.thresholds import SolveResult, solve
@@ -254,10 +256,18 @@ def _load(session: DatasetSession, store: UploadStore, body: LoadRequest) -> Loa
             "id_col": body.id_col,
             "group_col": body.group_col,
             "time_col": body.time_col,
+            "weight_col": body.weight_col,
+            "task": body.task,
             "exclude_cols": body.exclude_cols,
             "pos_label": body.pos_label,
             "splitlint_report": body.splitlint_report,
         }
+        cfg = body.config
+        if body.task == "regression":
+            if cfg is None:
+                cfg = EvalConfig(task="regression")
+            elif cfg.task != "regression":
+                cfg = cfg.model_copy(update={"task": "regression"})
         if body.base is not None:
             assert body.model_files is not None
             files = {
@@ -275,7 +285,7 @@ def _load(session: DatasetSession, store: UploadStore, body: LoadRequest) -> Loa
                 )
         else:
             dataset = load_dataset(body.path, models=body.models, **kwargs)
-        current = session.replace(dataset, body.config)
+        current = session.replace(dataset, cfg)
         if body.upload_handle is not None:
             store.discard(body.upload_handle)
         return current
@@ -365,10 +375,12 @@ def _slice(
     retuned: bool,
 ) -> SliceRun:
     def run() -> SliceRun:
+        task = context.dataset.metadata.task
+        target = context.dataset.target_values if task == "regression" else context.dataset.y
         assignment = view.cached(
             "partition",
-            context.config.seed,
-            lambda: partition(context.dataset.y, context.dataset.groups, context.config.seed),
+            (context.config.seed, task),
+            lambda: partition(target, context.dataset.groups, context.config.seed, task=task),
         )
         return run_slices(context, lens=lens, assignment=assignment, retuned=retuned)
 
@@ -396,6 +408,14 @@ async def overview(request: Request, body: OverviewRequest) -> OverviewResponse:
 async def threshold(request: Request, body: ThresholdRequest) -> ThresholdResponse:
     def work(view: LoadedDataset) -> ThresholdResponse:
         context = _context(view, body)
+        if context.dataset.metadata.task == "regression":
+            return ThresholdResponse(
+                dataset_version=view.version,
+                point=None,
+                achieved=None,
+                alert_count=None,
+                reason="Threshold optimization is only applicable to binary probability models.",
+            )
         name = _active(context)
         prepared = context.prepared.get(name)
         point = context.points[name]
@@ -446,13 +466,40 @@ async def reliability(request: Request, body: CalibrationRequest) -> Calibration
         def compute() -> CalibrationResponse:
             dataset = context.dataset
             name = _active(context)
+            if dataset.metadata.task == "regression":
+                return CalibrationResponse(
+                    dataset_version=view.version,
+                    calibration=Calibration(
+                        strategy=body.strategy,
+                        reason="Calibration is only applicable to binary probability models.",
+                    ),
+                    trends=regression_trends(
+                        dataset.target_values,
+                        dataset.scores[name],
+                        dataset.times,
+                        weights=dataset.weights,
+                        period=body.period,
+                    ),
+                    biases=(),
+                )
             y, scores = dataset.y, dataset.scores[name]
             kind = "prob" if name in context.prepared else "hard"
             fitted = calibration(
-                y, scores, kind=kind, strategy=body.strategy, bins=context.config.calibration_bins
+                y,
+                scores,
+                kind=kind,
+                strategy=body.strategy,
+                bins=context.config.calibration_bins,
+                weights=dataset.weights,
             )
             time = trends(
-                y, scores, context.masks[name], dataset.times, kind=kind, period=body.period
+                y,
+                scores,
+                context.masks[name],
+                dataset.times,
+                kind=kind,
+                period=body.period,
+                weights=dataset.weights,
             )
             run = (
                 _slice(view, context, lens=context.config.slice_lens, retuned=body.retuned)

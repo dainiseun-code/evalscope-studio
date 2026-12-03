@@ -15,6 +15,7 @@ import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
+from .config import TaskKind
 from .csvio import scan_csv_path
 from .inspection import inspect_dataset as inspect_dataset
 from .models import ColumnMetadata, DatasetMetadata, Label, LabelMapping, ModelKind, ModelMetadata
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
     DataInput = pl.DataFrame | pd.DataFrame | PathInput
     ModelFile = str | tuple[DataInput, str]
 
-_ColumnRole = Literal["truth", "prediction", "id", "group", "time", "excluded", "feature"]
+_ColumnRole = Literal["truth", "prediction", "id", "group", "time", "weight", "excluded", "feature"]
 _Scalar = TypeVar("_Scalar", bound=np.generic)
 _Schema = Mapping[str, pl.DataType]
 
@@ -47,6 +48,14 @@ class AlignedDataset:
     _metadata: DatasetMetadata = field(repr=False)
     base_schema: _Schema
     model_schemas: Mapping[str, _Schema]
+    y_float: NDArray[np.float64] | None = field(default=None, repr=False)
+    weights: NDArray[np.float64] | None = field(default=None, repr=False)
+
+    @property
+    def target_values(self) -> NDArray[np.float64]:
+        if self.y_float is not None:
+            return self.y_float
+        return self.y.astype(np.float64)
 
     @property
     def frame(self) -> pl.DataFrame:
@@ -165,6 +174,45 @@ def _encode_truth(
     return LabelMapping(positive=positive, negative=negative), _readonly(encoded)
 
 
+def _finite_numeric(series: pl.Series, *, role: str, csv_input: bool) -> NDArray[np.float64]:
+    values = series
+    if csv_input and series.dtype == pl.String:
+        values = series.cast(pl.Float64, strict=False)
+    if values.dtype == pl.Boolean or not values.dtype.is_numeric():
+        raise ValueError(f"{role} column {series.name!r} must be finite numeric values")
+    arr = np.asarray(values.cast(pl.Float64).to_numpy(), dtype=np.float64)
+    if not np.all(np.isfinite(arr)):
+        bad = int(np.count_nonzero(~np.isfinite(arr)))
+        raise ValueError(f"{role} column {series.name!r} has {bad} null or non-finite values")
+    return _readonly(arr)
+
+
+def _validate_weights(series: pl.Series, *, csv_input: bool) -> NDArray[np.float64]:
+    arr = _finite_numeric(series, role="weight", csv_input=csv_input)
+    if np.any(arr < 0):
+        bad = int(np.count_nonzero(arr < 0))
+        raise ValueError(f"weight_col {series.name!r} has {bad} negative values")
+    if float(np.sum(arr)) <= 0.0:
+        raise ValueError(f"weight_col {series.name!r} must have a strictly positive total weight")
+    return arr
+
+
+def _regression_prediction(
+    series: pl.Series,
+    *,
+    model: str,
+    column: str,
+    override: ModelKind | None,
+    csv_input: bool,
+) -> tuple[ModelKind, NDArray[np.float64]]:
+    if override in ("hard", "prob"):
+        raise ValueError(
+            f"model {model!r}: :{override} suffix is only valid for binary classification"
+        )
+    arr = _finite_numeric(series, role=f"model {model!r} prediction", csv_input=csv_input)
+    return "continuous", arr
+
+
 def _prediction(
     series: pl.Series,
     *,
@@ -173,6 +221,8 @@ def _prediction(
     override: ModelKind | None,
     csv_input: bool,
 ) -> tuple[ModelKind, NDArray[np.float64]]:
+    if override == "continuous":
+        raise ValueError(f"model {model!r}: :continuous is only valid for regression")
     values = series
     if series.dtype == pl.Boolean:
         values = series.cast(pl.UInt8)
@@ -356,12 +406,18 @@ def load_dataset(
     id_col: str | None = None,
     group_col: str | None = None,
     time_col: str | None = None,
+    weight_col: str | None = None,
     exclude_cols: Sequence[str] = (),
     pos_label: Label | None = None,
+    task: TaskKind = "binary",
     splitlint_report: PathInput | None = None,
     display_name: str | None = None,
 ) -> AlignedDataset:
     """Load one table or losslessly key-align separately supplied prediction tables."""
+    if task not in ("binary", "regression"):
+        raise ValueError(f"unsupported task {task!r}")
+    if task == "regression" and pos_label is not None:
+        raise ValueError("pos_label is only valid for binary classification")
     if data is not None:
         if base is not None or model_files is not None or models is None:
             raise ValueError(
@@ -399,11 +455,29 @@ def load_dataset(
         raise ValueError("base data must have at least one row")
     columns = _columns(
         frame,
-        role_columns={"truth": y_true, "id": id_col, "group": group_col, "time": time_col},
+        role_columns={
+            "truth": y_true,
+            "id": id_col,
+            "group": group_col,
+            "time": time_col,
+            "weight": weight_col,
+        },
         predictions={column for column, _ in specs.values()},
         exclude_cols=exclude_cols,
     )
-    mapping, y = _encode_truth(frame[y_true], pos_label)
+    base_is_csv = _is_csv(source)
+    weights = (
+        _validate_weights(frame[weight_col], csv_input=base_is_csv)
+        if weight_col is not None
+        else None
+    )
+    if task == "regression":
+        mapping = None
+        y_float = _finite_numeric(frame[y_true], role="truth", csv_input=base_is_csv)
+        y = _readonly(np.zeros(frame.height, dtype=np.bool_))
+    else:
+        mapping, y = _encode_truth(frame[y_true], pos_label)
+        y_float = None
     keys = frame[id_col] if id_col is not None else None
     if keys is not None:
         _validate_unique_keys(keys, "base")
@@ -428,9 +502,14 @@ def load_dataset(
             model_input = source
             series = frame[column]
             schemas[name] = base_schema
-        kind, scores[name] = _prediction(
-            series, model=name, column=column, override=override, csv_input=_is_csv(model_input)
-        )
+        if task == "regression":
+            kind, scores[name] = _regression_prediction(
+                series, model=name, column=column, override=override, csv_input=_is_csv(model_input)
+            )
+        else:
+            kind, scores[name] = _prediction(
+                series, model=name, column=column, override=override, csv_input=_is_csv(model_input)
+            )
         model_metadata.append(ModelMetadata(name=name, column=column, kind=kind))
 
     metadata = DatasetMetadata(
@@ -439,13 +518,15 @@ def load_dataset(
         feature_count=len(features),
         columns=columns,
         y_true=y_true,
-        pos_label=mapping.positive,
+        task=task,
+        pos_label=mapping.positive if mapping is not None else None,
         label_mapping=mapping,
         model_names=names,
         models=tuple(model_metadata),
         id_col=id_col,
         group_col=group_col,
         time_col=time_col,
+        weight_col=weight_col,
         effective_features=features,
         invalid_times=invalid_times,
         upstream=read_badge(splitlint_report) if splitlint_report is not None else None,
@@ -466,4 +547,6 @@ def load_dataset(
         _metadata=metadata,
         base_schema=base_schema,
         model_schemas=MappingProxyType(schemas),
+        y_float=y_float,
+        weights=weights,
     )

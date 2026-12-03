@@ -12,7 +12,13 @@ import type {
   RequestBody,
   View,
 } from "./api/liveTypes";
-import { lensNames, type SliceInspection, type SliceLens } from "./api/slices";
+import {
+  binaryLenses,
+  lensNames,
+  regressionLenses,
+  type SliceInspection,
+  type SliceLens,
+} from "./api/slices";
 import { ChipBar, ErrorExplorer } from "./ErrorExplorer";
 import { ThresholdControls } from "./ThresholdControls";
 import { OverviewView } from "./OverviewView";
@@ -117,7 +123,8 @@ export function LiveWorkspace({
 }) {
   const names = modelNames(initial),
     cfg = initial.config,
-    meta = initial.metadata ?? {};
+    meta = initial.metadata ?? {},
+    isRegression = meta.task === "regression";
   const [view, setView] = useState<View>("overview");
   const [model, setModel] = useState(cfg?.active_model ?? names[0]),
     [pair, setPair] = useState<[string, string]>(
@@ -131,7 +138,9 @@ export function LiveWorkspace({
     [retuned, setRetuned] = useState(false),
     [chips, setChips] = useState<Chip[]>([]);
   const [lens, setLens] = useState<SliceLens>(
-      cfg?.slice_lens ?? "overall_error",
+      isRegression && (!cfg?.slice_lens || cfg.slice_lens === "overall_error")
+        ? "abs_error"
+        : (cfg?.slice_lens ?? "overall_error"),
     ),
     [min, setMin] = useState(cfg?.min_slice_support ?? 50),
     [depth, setDepth] = useState(cfg?.max_slice_depth ?? 3);
@@ -280,7 +289,7 @@ export function LiveWorkspace({
       <nav className="view-nav" aria-label="Evaluation views">
         {(Object.entries(titles) as [View, string][]).map(([k, title]) => (
           <button key={k} aria-pressed={k === view} onClick={() => setView(k)}>
-            {title}
+            {k === "calibration" && isRegression ? "Residual trends" : title}
           </button>
         ))}
         <a href="#error-explorer">Error explorer</a>
@@ -340,15 +349,17 @@ export function LiveWorkspace({
       </div>
       {view === "overview" && (
         <>
-          <ThresholdControls
-            api={api}
-            initial={initial}
-            points={points}
-            context={context}
-            costs={costs}
-            apply={apply}
-            model={model}
-          />
+          {!isRegression && (
+            <ThresholdControls
+              api={api}
+              initial={initial}
+              points={points}
+              context={context}
+              costs={costs}
+              apply={apply}
+              model={model}
+            />
+          )}
           {activeOverview ? (
             <OverviewView
               report={activeOverview}
@@ -475,13 +486,13 @@ export function LiveWorkspace({
                     setRetuned(true);
                   }}
                 >
-                  {Object.entries(lensNames).map(([k, s]) => (
+                  {(isRegression ? regressionLenses : binaryLenses).map((k) => (
                     <option
                       key={k}
                       value={k}
                       disabled={k === "model_b_regression" && names.length < 2}
                     >
-                      {s}
+                      {lensNames[k]}
                     </option>
                   ))}
                 </select>

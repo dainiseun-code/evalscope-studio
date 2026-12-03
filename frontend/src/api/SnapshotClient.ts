@@ -4,6 +4,7 @@ import { isRedacted, resolveCohort } from "./snapshotCohorts";
 import { parse, stringify } from "lossless-json";
 import { parseDisplayJSON } from "./displayJson";
 
+const SUPPORTED_VERSIONS = new Set(["1.0", "1.1"]);
 type Envelope = {
   schema_version?: string;
   report?: Overview | null;
@@ -38,8 +39,12 @@ export class SnapshotClient implements StudioDataSource {
     }
     if (!envelope || typeof envelope !== "object" || Array.isArray(envelope))
       throw Error("The embedded snapshot is not a report.");
-    if (envelope.schema_version !== "1.0" && Object.keys(envelope).length)
-      throw Error("Unsupported snapshot version. Open a schema 1.0 report.");
+    if (
+      (!envelope.schema_version ||
+        !SUPPORTED_VERSIONS.has(envelope.schema_version)) &&
+      Object.keys(envelope).length
+    )
+      throw Error("Unsupported snapshot version.");
     const report: Overview | null = envelope.report ?? null;
     if (
       report !== null &&
@@ -49,11 +54,9 @@ export class SnapshotClient implements StudioDataSource {
     if (
       report &&
       Object.hasOwn(report, "schema_version") &&
-      report.schema_version !== "1.0"
+      (!report.schema_version || !SUPPORTED_VERSIONS.has(report.schema_version))
     )
-      throw Error(
-        "Unsupported embedded report schema version. Open a schema 1.0 report.",
-      );
+      throw Error("Unsupported embedded report schema version.");
     const rows = report?.sample_rows ?? [],
       cohorts = report?.cohorts ?? [];
     if (!Array.isArray(rows) || !Array.isArray(cohorts))
@@ -76,7 +79,8 @@ export class SnapshotClient implements StudioDataSource {
       report &&
       isRedacted(report) &&
       (report.sample_rows?.length ||
-        report.comparisons?.some((c) => c.scatter?.length))
+        report.comparisons?.some((c) => c.scatter?.length) ||
+        Object.values(report.parity ?? {}).some((p) => p.points?.length))
     )
       throw Error(
         "This file contains sample records despite its redacted flag. Export it again.",

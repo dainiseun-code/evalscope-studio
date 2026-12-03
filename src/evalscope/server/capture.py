@@ -6,6 +6,7 @@ from ..config import SliceLens
 from ..evaluation import AnalysisContext, analyze_context, prepare_context
 from ..export.projection import project
 from ..export.snapshot import render_html
+from ..metrics.regression import regression_trends
 from ..metrics.trends import trends
 from ..models import (
     EvaluationReport,
@@ -51,21 +52,38 @@ def capture_report(
         }
     )
     if period != "auto":
-        report = report.model_copy(
-            update={
-                "trends": {
-                    m.name: trends(
-                        ctx.dataset.y,
-                        ctx.dataset.scores[m.name],
-                        ctx.masks[m.name],
-                        ctx.dataset.times,
-                        kind=m.kind,
-                        period=period,
-                    )
-                    for m in ctx.dataset.metadata.models
+        if ctx.dataset.metadata.task == "regression":
+            report = report.model_copy(
+                update={
+                    "trends": {
+                        m.name: regression_trends(
+                            ctx.dataset.target_values,
+                            ctx.dataset.scores[m.name],
+                            ctx.dataset.times,
+                            weights=ctx.dataset.weights,
+                            period=period,
+                        )
+                        for m in ctx.dataset.metadata.models
+                    }
                 }
-            }
-        )
+            )
+        else:
+            report = report.model_copy(
+                update={
+                    "trends": {
+                        m.name: trends(
+                            ctx.dataset.y,
+                            ctx.dataset.scores[m.name],
+                            ctx.masks[m.name],
+                            ctx.dataset.times,
+                            kind=m.kind,
+                            period=period,
+                            weights=ctx.dataset.weights,
+                        )
+                        for m in ctx.dataset.metadata.models
+                    }
+                }
+            )
     state = SnapshotState.model_validate(
         {
             "active_model": cfg.active_model,

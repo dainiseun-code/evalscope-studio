@@ -11,10 +11,15 @@ from dataclasses import dataclass, replace
 import numpy as np
 import polars as pl
 from numpy.typing import ArrayLike, NDArray
-from sklearn.model_selection import StratifiedGroupKFold, StratifiedShuffleSplit
+from sklearn.model_selection import (
+    GroupShuffleSplit,
+    ShuffleSplit,
+    StratifiedGroupKFold,
+    StratifiedShuffleSplit,
+)
 from sklearn.tree import DecisionTreeRegressor
 
-from ..config import EvalConfig
+from ..config import EvalConfig, TaskKind
 from ..models import Label, PredicateAnd, PredicateCondition, PredicateNode
 from ..predicates import predicate_expr, predicate_label
 
@@ -27,14 +32,20 @@ class Partition:
     reason: str | None
 
 
-def partition(y: ArrayLike, groups: ArrayLike | None, seed: int) -> Partition:
+def partition(
+    y: ArrayLike, groups: ArrayLike | None, seed: int, *, task: TaskKind = "binary"
+) -> Partition:
     truth = np.asarray(y)
-    if truth.ndim != 1 or not np.all((truth == 0) | (truth == 1)):
+    if truth.ndim != 1:
+        raise ValueError("expected 1D truth vector")
+    if task == "binary" and not np.all((truth == 0) | (truth == 1)):
         raise ValueError("expected binary truth vector")
     n = len(truth)
     d, v = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
-    digest = hashlib.sha256(f"stratified-2:{seed}:{groups is not None}:".encode())
-    digest.update(truth.astype("u1").tobytes())
+    digest = hashlib.sha256(f"{task}-split-2:{seed}:{groups is not None}:".encode())
+    digest.update(
+        truth.astype("u1").tobytes() if task == "binary" else truth.astype("<f8").tobytes()
+    )
     codes = None
     if groups is not None:
         g = np.asarray(groups)
@@ -44,9 +55,18 @@ def partition(y: ArrayLike, groups: ArrayLike | None, seed: int) -> Partition:
         digest.update(codes.astype("<i8").tobytes())
     reason = None
     try:
-        if codes is None:
-            splitter = StratifiedShuffleSplit(n_splits=1, test_size=0.5, random_state=seed)
-            di, vi = next(splitter.split(truth, truth))
+        if task == "regression":
+            if codes is None:
+                splitter = ShuffleSplit(n_splits=1, test_size=0.5, random_state=seed)
+                di, vi = next(splitter.split(truth))
+            else:
+                if len(np.unique(codes)) < 2:
+                    raise ValueError("at least two independent groups are required")
+                gsplitter = GroupShuffleSplit(n_splits=1, test_size=0.5, random_state=seed)
+                di, vi = next(gsplitter.split(truth, truth, codes))
+        elif codes is None:
+            splitter_bin = StratifiedShuffleSplit(n_splits=1, test_size=0.5, random_state=seed)
+            di, vi = next(splitter_bin.split(truth, truth))
         else:
             if len(np.unique(codes)) < 2:
                 raise ValueError("at least two independent groups are required")
@@ -56,7 +76,11 @@ def partition(y: ArrayLike, groups: ArrayLike | None, seed: int) -> Partition:
             raise ValueError("empty partition")
         d[di], v[vi] = True, True
     except ValueError as exc:
-        reason = f"Stratified holdout unavailable: {exc}"
+        reason = (
+            f"Holdout split unavailable: {exc}"
+            if task == "regression"
+            else f"Stratified holdout unavailable: {exc}"
+        )
     digest.update(d.tobytes())
     d.setflags(write=False)
     v.setflags(write=False)
@@ -71,6 +95,7 @@ class Candidate:
     support: int
     mean: float
     lift: float
+    weighted_support: float | None = None
 
 
 @dataclass(frozen=True)
@@ -285,12 +310,17 @@ def discover(
     *,
     full_discovery_n: int,
     config: EvalConfig,
+    sample_weights: ArrayLike | None = None,
 ) -> tuple[list[Candidate], tuple[str, ...]]:
     mask = np.asarray(eligible_discovery, dtype=bool)
     loss = np.asarray(badness, dtype=float)
     if mask.shape != (frame.height,) or loss.shape != mask.shape:
         raise ValueError("eligible mask and badness must align with frame")
+    w_all = None if sample_weights is None else np.asarray(sample_weights, dtype=float)
+    if w_all is not None and w_all.shape != mask.shape:
+        raise ValueError("sample_weights must align with frame")
     loss = loss[mask]
+    w = w_all[mask] if w_all is not None else None
     if not len(loss):
         return [], ("No eligible Discovery observations.",)
     if not features:
@@ -298,7 +328,10 @@ def discover(
     data = frame.select(pl.selectors.by_name(*features)).filter(mask)
     if not np.isfinite(loss).all():
         raise ValueError("eligible Discovery badness must be finite")
-    baseline = float(loss.mean())
+    w_total = float(w.sum()) if w is not None else 0.0
+    if w is not None and w_total <= 0.0:
+        return [], ("Eligible Discovery rows have zero total weight.",)
+    baseline = float(np.sum(w * loss) / w_total) if w is not None else float(loss.mean())
     min_leaf = max(50, math.ceil(0.02 * full_discovery_n))
     tree = len(loss) >= 2 * min_leaf
     design = _design(data, features, config, tree)
@@ -314,10 +347,18 @@ def discover(
         support = int(members.sum())
         if support < config.min_slice_support or support == len(loss):
             return
-        mean = float(loss[members].mean())
+        if w is not None:
+            ws = float(w[members].sum())
+            if ws <= 0.0 or ws >= w_total:
+                return
+            mean = float(np.sum(w[members] * loss[members]) / ws)
+            w_sup: float | None = ws
+        else:
+            mean = float(loss[members].mean())
+            w_sup = None
         if mean > baseline:
             family[key] = Candidate(
-                node, predicate_label(node), (source,), support, mean, mean - baseline
+                node, predicate_label(node), (source,), support, mean, mean - baseline, w_sup
             )
 
     for node in design.scans:
@@ -326,7 +367,7 @@ def discover(
         fitted = DecisionTreeRegressor(
             max_depth=config.max_slice_depth, min_samples_leaf=min_leaf, random_state=config.seed
         )
-        fitted.fit(np.column_stack(design.columns), loss)
+        fitted.fit(np.column_stack(design.columns), loss, sample_weight=w)
         for _, node in _paths(fitted, design.dimensions):
             propose(node, "tree")
     elif not tree:

@@ -21,6 +21,7 @@ def trends(
     *,
     kind: str = "prob",
     period: str = "auto",
+    weights: ArrayLike | None = None,
 ) -> Trends:
     if period != "auto" and period not in _INTERVAL:
         raise ValueError("period must be auto, day, week or month")
@@ -32,6 +33,9 @@ def trends(
     decision = np.asarray(mask, dtype=np.bool_)
     if len(times) != len(labels) or decision.shape != labels.shape:
         raise ValueError("time and decision vectors must align with truth")
+    w = None if weights is None else np.asarray(weights, dtype=np.float64)
+    if w is not None and (w.shape != labels.shape or np.any(w < 0) or float(np.sum(w)) <= 0):
+        raise ValueError("weights must align with truth and have positive total")
     invalid = times.null_count()
     if invalid == len(times):
         return Trends(period=period, invalid_times=invalid, reason="No valid timestamps.")
@@ -59,21 +63,51 @@ def trends(
     for instant, idx in grouped.sort("start").iter_rows():
         start = instant.isoformat()
         truth, active = labels[idx], decision[idx]
-        n_pos = int(truth.sum())
-        denominator = n_pos + int(active.sum())
-        discriminates = kind == "prob" and 0 < n_pos < len(idx)
         values = p[idx]
-        periods.append(
-            TrendPeriod(
-                start=start,
-                count=len(idx),
-                prevalence=n_pos / len(idx),
-                mean_score=float(values.mean()) if kind == "prob" else None,
-                roc_auc=float(roc_auc_score(truth, values)) if discriminates else None,
-                average_precision=float(average_precision_score(truth, values))
-                if discriminates
-                else None,
-                f1=2 * float(truth[active].sum()) / denominator if denominator else None,
+        if w is None:
+            n_pos = int(truth.sum())
+            denominator = n_pos + int(active.sum())
+            discriminates = kind == "prob" and 0 < n_pos < len(idx)
+            periods.append(
+                TrendPeriod(
+                    start=start,
+                    count=len(idx),
+                    prevalence=n_pos / len(idx),
+                    mean_score=float(values.mean()) if kind == "prob" else None,
+                    roc_auc=float(roc_auc_score(truth, values)) if discriminates else None,
+                    average_precision=float(average_precision_score(truth, values))
+                    if discriminates
+                    else None,
+                    f1=2 * float(truth[active].sum()) / denominator if denominator else None,
+                )
             )
-        )
+        else:
+            w_slice = w[idx]
+            wt = float(np.sum(w_slice))
+            w_pos = float(np.sum(w_slice * truth))
+            w_act = float(np.sum(w_slice * active))
+            w_tp = float(np.sum(w_slice[active & (truth == 1)]))
+            w_neg = wt - w_pos
+            discriminates = kind == "prob" and w_pos > 0 and w_neg > 0
+            denom = w_pos + w_act
+            periods.append(
+                TrendPeriod(
+                    start=start,
+                    count=len(idx),
+                    prevalence=w_pos / wt if wt > 0 else None,
+                    mean_score=float(np.sum(w_slice * values) / wt)
+                    if kind == "prob" and wt > 0
+                    else None,
+                    roc_auc=float(roc_auc_score(truth, values, sample_weight=w_slice))
+                    if discriminates
+                    else None,
+                    average_precision=float(
+                        average_precision_score(truth, values, sample_weight=w_slice)
+                    )
+                    if discriminates
+                    else None,
+                    f1=2 * w_tp / denom if denom > 0 else None,
+                    weight_sum=wt,
+                )
+            )
     return Trends(period=period, periods=tuple(periods), invalid_times=invalid)

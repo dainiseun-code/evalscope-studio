@@ -9,22 +9,25 @@ from typing import TYPE_CHECKING, Annotated, Literal, Self
 from pydantic import Field, FiniteFloat, JsonValue, PrivateAttr, model_validator
 from typing_extensions import TypedDict
 
-from .chartdata import Calibration, Curves, SweepPoint, Trends
-from .config import Contract, Costs, EvalConfig, NonNegativeCount, Probability, SliceLens
+from .chartdata import Calibration, Curves, ParitySummary, ResidualQQ, SweepPoint, Trends
+from .config import Contract, Costs, EvalConfig, NonNegativeCount, Probability, SliceLens, TaskKind
 
 if TYPE_CHECKING:
     from .evaluation import AnalysisContext
 
 Label = str | int | float | bool
-ModelKind = Literal["prob", "hard"]
-SchemaVersion = Literal["1.0"]
+ModelKind = Literal["prob", "hard", "continuous"]
+SchemaVersion = Literal["1.0", "1.1"]
 PathInput = str | PathLike[str]
 
 
 class ColumnMetadata(Contract):
     name: str
     dtype: str
-    roles: tuple[Literal["truth", "prediction", "id", "group", "time", "excluded", "feature"], ...]
+    roles: tuple[
+        Literal["truth", "prediction", "id", "group", "time", "weight", "excluded", "feature"],
+        ...,
+    ]
 
 
 class LabelMapping(Contract):
@@ -52,13 +55,15 @@ class DatasetMetadata(Contract):
     feature_count: NonNegativeCount
     columns: tuple[ColumnMetadata, ...]
     y_true: str
-    pos_label: Label
-    label_mapping: LabelMapping
+    task: TaskKind = "binary"
+    pos_label: Label | None = None
+    label_mapping: LabelMapping | None = None
     model_names: tuple[str, ...]
     models: tuple[ModelMetadata, ...]
     id_col: str | None = None
     group_col: str | None = None
     time_col: str | None = None
+    weight_col: str | None = None
     effective_features: tuple[str, ...] = ()
     invalid_times: NonNegativeCount = 0
     provenance_note: str = "Use held-out or out-of-fold predictions for evaluation."
@@ -87,6 +92,8 @@ class MetricEstimate(Contract):
     direction: Literal["higher", "lower", "neither"]
     support: NonNegativeCount
     denominator: NonNegativeCount | None = None
+    weighted_support: FiniteFloat | None = None
+    weighted_denominator: FiniteFloat | None = None
     interval: Interval | None = None
     reason: str | None = None
     uncertainty_reason: str | None = None
@@ -104,7 +111,7 @@ class MetricEstimate(Contract):
 
 class OperatingPoint(Contract):
     model: str
-    method: Literal["threshold", "hard_label", "capacity", "all_negative"]
+    method: Literal["threshold", "hard_label", "capacity", "all_negative", "continuous"]
     threshold: Probability | None = None
     decision_rule: Literal[">=", "identity", "top_k", "never"]
     costs: Costs = Field(default_factory=Costs)
@@ -121,7 +128,7 @@ class OperatingPoint(Contract):
     def _coherent_policy(self) -> Self:
         if self.method == "threshold":
             valid = self.threshold is not None and self.decision_rule == ">="
-        elif self.method == "hard_label":
+        elif self.method in ("hard_label", "continuous"):
             valid = self.threshold is None and self.decision_rule == "identity"
         elif self.method == "all_negative":
             valid = self.threshold is None and self.decision_rule == "never"
@@ -315,6 +322,9 @@ class SliceResult(Contract):
     predicate_redacted: bool = False
     discovery_support: NonNegativeCount
     verification_support: NonNegativeCount
+    weighted_discovery_support: FiniteFloat | None = None
+    weighted_support: FiniteFloat | None = None
+    weighted_complement_support: FiniteFloat | None = None
     baseline: MetricEstimate | None = None
     slice_estimate: MetricEstimate | None = None
     lift: MetricEstimate | None = None
@@ -401,6 +411,8 @@ class EvaluationReport(Contract):
     sweeps: dict[str, tuple[SweepPoint, ...]] = Field(default_factory=dict)
     calibration: dict[str, dict[str, Calibration]] = Field(default_factory=dict)
     trends: dict[str, Trends] = Field(default_factory=dict)
+    parity: dict[str, ParitySummary] = Field(default_factory=dict)
+    residual_qq: dict[str, ResidualQQ] = Field(default_factory=dict)
     comparisons: tuple[PairedComparison, ...] = ()
     comparison_reason: str | None = None
     slices: tuple[SliceResult, ...] = ()
@@ -419,7 +431,9 @@ class EvaluationReport(Contract):
         if (self.config.no_samples or self.privacy.redacted) and self.sample_rows:
             raise ValueError("redacted reports cannot contain sample rows")
         if self.config.effective_sample_cap == 0 or self.privacy.redacted:
-            if any(pair.scatter for pair in self.comparisons):
+            if any(pair.scatter for pair in self.comparisons) or any(
+                item.points for item in self.parity.values()
+            ):
                 raise ValueError(
                     "redacted reports must use aggregate score bins, not scatter points"
                 )
