@@ -81,7 +81,7 @@ class AlignedDataset:
 
 def _readonly(array: NDArray[_Scalar]) -> NDArray[_Scalar]:
     # A bytes-backed array cannot be made writable through setflags().
-    return np.frombuffer(array.tobytes(), dtype=array.dtype)
+    return np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
 
 
 def _is_csv(data: DataInput) -> bool:
