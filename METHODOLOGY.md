@@ -212,3 +212,17 @@ development measurements, not sizes inferred from package metadata.
 | --- | ---: | ---: |
 | `credit-showdown` | 1,503,583 | 404,629 |
 | `imbalanced-fraud` | 1,173,641 | 319,041 |
+
+## Benchmarks and performance
+
+All scale benchmarks (`tests/test_benchmarks.py`) run with default v1.0 settings (`seed=42`, `bootstrap_rounds=500`, `interval_level=0.95`, `min_slice_support=50`, `min_verification_groups=30`, `fdr=0.05`, `max_sample_rows=200`, cluster mode across 4,000 groups, 2 models, 1 pair) on Apple Silicon macOS (8 logical CPUs), Python 3.12.12, Polars 2.2.0, NumPy 2.5.5:
+
+- **200,000 rows interactive filtered page (`/api/rows`, compound Disagreement + Feature filter, sort, distributions, page=50):**
+  - Polars-only query: **13.0 ms**
+  - Loopback FastAPI cold request: **14.3 ms** (warm cached: **1.2 ms**; target `<150 ms`)
+- **200,000 rows full report (`evaluate` + HTML/JSON/Markdown export):**
+  - Cold end-to-end: **3.322 s** (target `<5 s`)
+  - Warm cached server endpoints + snapshot export: **0.007 s**
+  - Phase breakdown: loader + prepare **0.050 s**, metrics (no bootstrap/slices) **0.110 s**, 500-round cluster bootstrap **2.440 s**, pair comparison **0.003 s**, Discovery + Verification slices (2 lenses) **0.493 s**, snapshot HTML/JSON/Markdown bundle injection **0.010 s**
+- **520,000 rows compound filter + full CSV export (10,000 groups):**
+  - Compound filter (`only_a_right` + `region == "west"` + `tenure_months < 12`) + CSV export: **0.005 s**, peak RSS **555.9 MB**, exact row IDs and totals verified.

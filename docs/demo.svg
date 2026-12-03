@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 460" width="880" height="460" role="img" aria-label="EvalScope credit-showdown 4-step workflow">
+  <defs>
+    <style>
+      .bg { fill: #0f172a; }
+      .panel { fill: #1e293b; stroke: #334155; stroke-width: 1.5; rx: 10; }
+      .card { fill: #0f172a; stroke: #334155; stroke-width: 1; rx: 8; }
+      .title { font: 700 18px system-ui, -apple-system, sans-serif; fill: #f8fafc; }
+      .sub { font: 500 12px system-ui, -apple-system, sans-serif; fill: #94a3b8; }
+      .h2 { font: 700 15px system-ui, -apple-system, sans-serif; fill: #e2e8f0; }
+      .txt { font: 500 12.5px system-ui, -apple-system, sans-serif; fill: #cbd5e1; }
+      .mono { font: 500 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #e2e8f0; }
+      .accent { fill: #38bdf8; }
+      .good { fill: #34d399; }
+      .warn { fill: #fbbf24; }
+      .bad { fill: #f87171; }
+      .pill { fill: #0ea5e9; fill-opacity: 0.18; stroke: #38bdf8; stroke-width: 1; rx: 12; }
+      .badge-v { fill: #10b981; fill-opacity: 0.2; stroke: #34d399; stroke-width: 1; rx: 10; }
+      .step { opacity: 0; animation-duration: 10s; animation-iteration-count: infinite; animation-timing-function: ease-in-out; }
+      .s1 { animation-name: show1; }
+      .s2 { animation-name: show2; }
+      .s3 { animation-name: show3; }
+      .s4 { animation-name: show4; }
+      @keyframes show1 { 0%, 22% { opacity: 1; } 25%, 97% { opacity: 0; } 100% { opacity: 1; } }
+      @keyframes show2 { 0%, 22% { opacity: 0; } 25%, 47% { opacity: 1; } 50%, 100% { opacity: 0; } }
+      @keyframes show3 { 0%, 47% { opacity: 0; } 50%, 72% { opacity: 1; } 75%, 100% { opacity: 0; } }
+      @keyframes show4 { 0%, 72% { opacity: 0; } 75%, 97% { opacity: 1; } 100% { opacity: 0; } }
+    </style>
+  </defs>
+
+  <rect class="bg" width="880" height="460" rx="12" />
+
+  <!-- Masthead -->
+  <text x="28" y="38" class="title">EvalScope — credit-showdown (20,000 decisions, 4,000 customers)</text>
+  <text x="28" y="58" class="sub">Zero-Node loopback studio + self-contained offline HTML snapshot · seed=42 · threshold=0.50</text>
+
+  <!-- Stepper header -->
+  <g transform="translate(28, 76)">
+    <rect width="195" height="30" class="pill" />
+    <text x="14" y="19" class="txt">1. Global AUC &amp; ECE</text>
+    <rect x="208" width="195" height="30" class="pill" />
+    <text x="222" y="19" class="txt">2. Only A Right (1,404)</text>
+    <rect x="416" width="195" height="30" class="pill" />
+    <text x="430" y="19" class="txt">3. Verified Blind Spot</text>
+    <rect x="624" width="200" height="30" class="pill" />
+    <text x="638" y="19" class="txt">4. Copy Polars Filter</text>
+  </g>
+
+  <!-- Stage 1: Overview Leaderboard -->
+  <g class="step s1" transform="translate(28, 122)">
+    <rect width="824" height="310" class="panel" />
+    <text x="24" y="34" class="h2">Step 1 — Overview Leaderboard: gbdt_v1 wins global AUC, hides calibration &amp; subgroup risk</text>
+    <text x="24" y="56" class="sub">Cluster bootstrap (4,000 entities, 500 draws). Higher AUC looks better overall, while ECE jumps from 0.0026 to 0.0703.</text>
+    <g transform="translate(24, 78)">
+      <rect width="776" height="40" class="card" />
+      <text x="16" y="25" class="sub">MODEL</text>
+      <text x="220" y="25" class="sub">ROC-AUC</text>
+      <text x="360" y="25" class="sub">BRIER</text>
+      <text x="490" y="25" class="sub">ECE</text>
+      <text x="610" y="25" class="sub">OVERALL FNR</text>
+
+      <rect y="50" width="776" height="48" class="card" />
+      <text x="16" y="79" class="txt">baseline_lr</text>
+      <text x="220" y="79" class="mono">0.7982</text>
+      <text x="360" y="79" class="mono">0.1710</text>
+      <text x="490" y="79" class="mono good">0.0026</text>
+      <text x="610" y="79" class="mono">0.4679</text>
+
+      <rect y="108" width="776" height="48" class="card" />
+      <text x="16" y="137" class="txt accent">gbdt_v1</text>
+      <text x="220" y="137" class="mono good">0.8753 (+0.0771)</text>
+      <text x="360" y="137" class="mono">0.1401</text>
+      <text x="490" y="137" class="mono warn">0.0703</text>
+      <text x="610" y="137" class="mono">0.3007</text>
+
+      <rect y="166" width="776" height="48" class="card" />
+      <text x="16" y="195" class="txt">gbdt_calibrated</text>
+      <text x="220" y="195" class="mono">0.8753</text>
+      <text x="360" y="195" class="mono good">0.1337</text>
+      <text x="490" y="195" class="mono good">0.0093</text>
+      <text x="610" y="195" class="mono">0.3140</text>
+    </g>
+  </g>
+
+  <!-- Stage 2: Paired Comparison Quadrants -->
+  <g class="step s2" transform="translate(28, 122)">
+    <rect width="824" height="310" class="panel" />
+    <text x="24" y="34" class="h2">Step 2 — Model Comparison: Inspect "Only A Right" regressions (baseline_lr vs gbdt_v1)</text>
+    <text x="24" y="56" class="sub">Paired delta ROC-AUC = +0.0771 [95% cluster CI: 0.0716, 0.0831], yet 1,404 predictions regress under gbdt_v1.</text>
+    <g transform="translate(24, 82)">
+      <rect width="376" height="96" class="card" />
+      <text x="18" y="34" class="sub">Both Right</text>
+      <text x="18" y="68" class="title good">13,449 rows</text>
+
+      <rect x="400" width="376" height="96" class="card" />
+      <text x="418" y="34" class="sub">Only B Right (gbdt_v1 wins)</text>
+      <text x="418" y="68" class="title accent">2,755 rows</text>
+
+      <rect y="114" width="376" height="96" class="card" stroke="#f87171" />
+      <text x="18" y="148" class="warn">Click -> Only A Right (Regressions)</text>
+      <text x="18" y="182" class="title bad">1,404 rows</text>
+
+      <rect x="400" y="114" width="376" height="96" class="card" />
+      <text x="418" y="148" class="sub">Both Wrong</text>
+      <text x="418" y="182" class="title">2,392 rows</text>
+    </g>
+  </g>
+
+  <!-- Stage 3: Verified Weak Slice -->
+  <g class="step s3" transform="translate(28, 122)">
+    <rect width="824" height="310" class="panel" />
+    <text x="24" y="34" class="h2">Step 3 — Weak-Slice Discovery: Held-out Verification confirms blind spot, rejects noise</text>
+    <text x="24" y="56" class="sub">50/50 StratifiedGroupKFold split · Discovery tree frozen before Verification · BH FDR across full family M.</text>
+    <g transform="translate(24, 82)">
+      <rect width="776" height="106" class="card" stroke="#34d399" />
+      <rect x="18" y="16" width="84" height="22" class="badge-v" />
+      <text x="32" y="31" class="mono good">VERIFIED</text>
+      <text x="116" y="32" class="h2">region = 'west' AND tenure_months &lt;= 2.5</text>
+      <text x="18" y="62" class="txt">Lens: FNR (gbdt_v1) · Verification support = 269 positive rows · Kish G_eff &gt;= 30</text>
+      <text x="18" y="86" class="mono good">Lift: +0.4364 over baseline verification FNR · Benjamini-Hochberg q = 0.0031</text>
+
+      <rect y="124" width="776" height="84" class="card" />
+      <text x="18" y="152" class="warn">EXPLORATORY (Noise Guarded)</text>
+      <text x="18" y="178" class="txt">High-cardinality noise_band candidates fail held-out BH FDR and remain unverified.</text>
+    </g>
+  </g>
+
+  <!-- Stage 4: Error Explorer + Polars Filter -->
+  <g class="step s4" transform="translate(28, 122)">
+    <rect width="824" height="310" class="panel" />
+    <text x="24" y="34" class="h2">Step 4 — Persistent Error Explorer: Inspect 87 verification FN regressions &amp; copy Polars code</text>
+    <text x="24" y="56" class="sub">Exact typed predicate compiled identically across UI table, CSV/Parquet export, and Polars/pandas codegen.</text>
+    <g transform="translate(24, 80)">
+      <rect width="776" height="202" class="card" />
+      <text x="18" y="28" class="accent">Copied Polars snippet (87 matched Verification rows in Only A Right &amp; FN):</text>
+      <text x="18" y="58" class="mono">_match = (</text>
+      <text x="34" y="80" class="mono">(pl.col('region') == pl.lit('west')).fill_null(False)</text>
+      <text x="34" y="102" class="mono">&amp; (pl.col('tenure_months').fill_nan(None).cast(pl.Float32)</text>
+      <text x="50" y="124" class="mono">.fill_null(pl.lit(9.0).cast(pl.Float32)).cast(pl.Float64) &lt;= pl.lit(2.5))</text>
+      <text x="34" y="146" class="mono">&amp; (pl.col('defaulted') == pl.lit(1)) &amp; pl.lit(pl.Series(_es_split_42[1]))</text>
+      <text x="18" y="168" class="mono">).fill_null(False)</text>
+      <text x="18" y="190" class="good">result = df[_ix]  # Export CSV/Parquet or standalone offline HTML snapshot</text>
+    </g>
+  </g>
+</svg>
