@@ -193,15 +193,15 @@ a guarantee of anonymity: aggregate counts and scores, the model and column
 names, dataset name, and supported subgroup findings are meant to be shared.
 Review those before distributing a sensitive report.
 
-The E1 production build, before chart modules or report data, measured
+The initial production build, before chart modules or report data, measured
 **227,923 bytes raw and 71,523 bytes gzip** for the standalone template.
-At the E7 gate, the production template with charts, table support and a
-lossless JSON reader measured **848,102 bytes raw and 277,086 bytes gzip**.
+Once chart modules, table support, and the lossless JSON reader were added,
+the production template measured **848,102 bytes raw and 277,086 bytes gzip**.
 Snapshot comparisons in this document use gzip level 6. The JSON reader
 preserves distinct 64-bit integer IDs even when they are too large to display
 as JavaScript `Number` values without rounding.
 
-### E8 demo measurements
+### Demo measurements
 
 `uv run python scripts/measure_demos.py` evaluates each frozen preset using
 its default points, inference settings and 200-row sample cap, writes the

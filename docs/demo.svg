@@ -15,15 +15,19 @@
       .bad { fill: #f87171; }
       .pill { fill: #0ea5e9; fill-opacity: 0.18; stroke: #38bdf8; stroke-width: 1; rx: 12; }
       .badge-v { fill: #10b981; fill-opacity: 0.2; stroke: #34d399; stroke-width: 1; rx: 10; }
-      .step { opacity: 0; animation-duration: 10s; animation-iteration-count: infinite; animation-timing-function: ease-in-out; }
-      .s1 { animation-name: show1; }
-      .s2 { animation-name: show2; }
-      .s3 { animation-name: show3; }
-      .s4 { animation-name: show4; }
-      @keyframes show1 { 0%, 22% { opacity: 1; } 25%, 97% { opacity: 0; } 100% { opacity: 1; } }
-      @keyframes show2 { 0%, 22% { opacity: 0; } 25%, 47% { opacity: 1; } 50%, 100% { opacity: 0; } }
-      @keyframes show3 { 0%, 47% { opacity: 0; } 50%, 72% { opacity: 1; } 75%, 100% { opacity: 0; } }
-      @keyframes show4 { 0%, 72% { opacity: 0; } 75%, 97% { opacity: 1; } 100% { opacity: 0; } }
+      .step { opacity: 0; }
+      .s1 { opacity: 1; }
+      @media (prefers-reduced-motion: no-preference) {
+        .step { animation-duration: 10s; animation-iteration-count: infinite; animation-timing-function: ease-in-out; }
+        .s1 { animation-name: show1; }
+        .s2 { animation-name: show2; }
+        .s3 { animation-name: show3; }
+        .s4 { animation-name: show4; }
+        @keyframes show1 { 0%, 22% { opacity: 1; } 25%, 97% { opacity: 0; } 100% { opacity: 1; } }
+        @keyframes show2 { 0%, 22% { opacity: 0; } 25%, 47% { opacity: 1; } 50%, 100% { opacity: 0; } }
+        @keyframes show3 { 0%, 47% { opacity: 0; } 50%, 72% { opacity: 1; } 75%, 100% { opacity: 0; } }
+        @keyframes show4 { 0%, 72% { opacity: 0; } 75%, 97% { opacity: 1; } 100% { opacity: 1; } }
+      }
     </style>
   </defs>
 
@@ -132,13 +136,14 @@
     <g transform="translate(24, 80)">
       <rect width="776" height="202" class="card" />
       <text x="18" y="28" class="accent">Copied Polars snippet (87 matched Verification rows in Only A Right &amp; FN):</text>
-      <text x="18" y="58" class="mono">_match = (</text>
-      <text x="34" y="80" class="mono">(pl.col('region') == pl.lit('west')).fill_null(False)</text>
-      <text x="34" y="102" class="mono">&amp; (pl.col('tenure_months').fill_nan(None).cast(pl.Float32)</text>
-      <text x="50" y="124" class="mono">.fill_null(pl.lit(9.0).cast(pl.Float32)).cast(pl.Float64) &lt;= pl.lit(2.5))</text>
-      <text x="34" y="146" class="mono">&amp; (pl.col('defaulted') == pl.lit(1)) &amp; pl.lit(pl.Series(_es_split_42[1]))</text>
-      <text x="18" y="168" class="mono">).fill_null(False)</text>
-      <text x="18" y="190" class="good">result = df[_ix]  # Export CSV/Parquet or standalone offline HTML snapshot</text>
+      <text x="18" y="52" class="mono">_es_split_42 = _es_holdout(_es_y, _es_groups, 42)</text>
+      <text x="18" y="72" class="mono">_match = (</text>
+      <text x="34" y="92" class="mono">(pl.col('region') == pl.lit('west')).fill_null(False)</text>
+      <text x="34" y="112" class="mono">&amp; (pl.col('tenure_months').fill_nan(None).cast(pl.Float32)</text>
+      <text x="50" y="132" class="mono">.fill_null(pl.lit(9.0).cast(pl.Float32)).cast(pl.Float64) &lt;= pl.lit(2.5))</text>
+      <text x="34" y="152" class="mono">&amp; (pl.col('defaulted') == pl.lit(1)) &amp; pl.lit(pl.Series(_es_split_42[1]))</text>
+      <text x="18" y="172" class="mono">).fill_null(False)</text>
+      <text x="18" y="192" class="good">_ix = df.select(pl.int_range(pl.len()).filter(_match)).to_series().to_numpy()</text>
     </g>
   </g>
 </svg>

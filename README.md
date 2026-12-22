@@ -3,7 +3,7 @@
 Local ML error analysis and model comparison studio. Inspect held-out predictions, compare operating points, and trace verified weak slices back to exact records—both in a loopback Live Studio and in a self-contained single-file HTML snapshot.
 
 > [!IMPORTANT]
-> Install **`evalscope-studio`** from this repository's GitHub Releases (not PyPI). An unrelated `evalscope` LLM benchmarking package on PyPI also installs the `evalscope` Python module and `evalscope` / `evalscope-studio` CLI commands.
+> Install **`evalscope-studio`** from this repository's GitHub Releases (not PyPI). PyPI hosts an unrelated `evalscope` LLM benchmarking package that collides with this package's `evalscope` Python module and `evalscope` CLI name.
 
 ![EvalScope credit-showdown workflow](docs/demo.svg)
 

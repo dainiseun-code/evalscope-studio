@@ -31,11 +31,32 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Build and verify wheel + sdist
+      - name: Install Python environment
         run: |
           uv python install 3.12
+          uv sync --group dev --extra pandas
+          uv run playwright install --with-deps chromium
+
+      - name: Lint, typecheck, and test Python
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy src/evalscope
+          uv run pytest --cov=evalscope
+
+      - name: Build and verify wheel + sdist without Node/npm
+        run: |
           uv build
-          uv run --no-project python scripts/check_artifacts.py dist/*.whl dist/*.tar.gz
+          uv run python scripts/check_artifacts.py dist/*.whl dist/*.tar.gz
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          uv venv "$tmp/wheel-venv"
+          uv pip install --python "$tmp/wheel-venv/bin/python" dist/*.whl
+          PATH="$tmp/wheel-venv/bin:/usr/bin:/bin" evalscope-studio schema > "$tmp/schema.json"
+          PATH="$tmp/wheel-venv/bin:/usr/bin:/bin" evalscope --help >/dev/null
+          uv venv "$tmp/sdist-venv"
+          uv pip install --python "$tmp/sdist-venv/bin/python" dist/*.tar.gz
+          PATH="$tmp/sdist-venv/bin:/usr/bin:/bin" evalscope-studio --help >/dev/null
 
       - name: Upload assets to GitHub Release
         env:

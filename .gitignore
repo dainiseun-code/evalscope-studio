@@ -19,7 +19,6 @@ test-results/
 playwright-report/
 .DS_Store
 *.tmp
-.claude/notes/
 /smoke*/
 /tmp/
 /*.html
