@@ -1,4 +1,4 @@
-"""E10 gate: regression task, sample-weighted estimands, and v1.0 backward compatibility."""
+"""Regression task, sample-weighted estimands, and v1.0 backward compatibility."""
 
 from __future__ import annotations
 

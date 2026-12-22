@@ -1,4 +1,4 @@
-"""Ordered paired report and McNemar acceptance oracles for E4."""
+"""Ordered paired report and McNemar acceptance oracles."""
 
 import math
 

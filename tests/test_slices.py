@@ -1,4 +1,4 @@
-"""E5 acceptance oracles for frozen discovery and held-out inference."""
+"""Acceptance oracles for frozen discovery and held-out inference."""
 
 from decimal import Decimal
 from math import ceil, comb, log, sqrt

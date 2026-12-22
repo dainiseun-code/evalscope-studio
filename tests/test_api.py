@@ -1,4 +1,4 @@
-"""E6 HTTP contracts over the real session and analysis services."""
+"""HTTP contracts over the real session and analysis services."""
 
 import csv
 import json

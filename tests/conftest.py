@@ -4,7 +4,7 @@ import pytest
 
 @pytest.fixture
 def six_row_oracle() -> pl.DataFrame:
-    """The worked six-row table shared by the milestone plans."""
+    """The worked six-row reference table shared across tests."""
     return pl.DataFrame(
         {
             "id": ["r1", "r2", "r3", "r4", "r5", "r6"],

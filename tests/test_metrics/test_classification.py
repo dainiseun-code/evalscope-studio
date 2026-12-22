@@ -1,4 +1,4 @@
-"""Numerical and public-report checks for E3 binary classification."""
+"""Numerical and public-report checks for binary classification."""
 
 import json
 from math import log

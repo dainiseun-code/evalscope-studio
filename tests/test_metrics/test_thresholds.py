@@ -1,4 +1,4 @@
-"""Independent exact-candidate and capacity oracles for E3 solvers."""
+"""Independent exact-candidate and capacity oracles for threshold solvers."""
 
 import json
 from itertools import product

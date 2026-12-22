@@ -1,4 +1,4 @@
-"""E8 regression gate: generated data, real inference, and the demo entry points."""
+"""Regression gate: generated data, real inference, and the demo entry points."""
 
 from __future__ import annotations
 

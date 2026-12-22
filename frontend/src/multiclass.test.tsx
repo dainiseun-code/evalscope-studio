@@ -150,7 +150,7 @@ const multiclassReport: Overview = {
   privacy: { redacted: false, sample_cap: 200 },
 };
 
-describe("E11 multiclass views", () => {
+describe("multiclass views", () => {
   it("accepts schema version 2.0 snapshots in SnapshotClient", async () => {
     const client = new SnapshotClient(() =>
       JSON.stringify({ schema_version: "2.0", report: multiclassReport, markdown: "# Test" }),

@@ -135,7 +135,7 @@
     <text x="24" y="56" class="sub">Exact typed predicate compiled identically across UI table, CSV/Parquet export, and Polars/pandas codegen.</text>
     <g transform="translate(24, 80)">
       <rect width="776" height="202" class="card" />
-      <text x="18" y="28" class="accent">Copied Polars snippet (87 matched Verification rows in Only A Right &amp; FN):</text>
+      <text x="18" y="28" class="accent">Abridged Polars snippet (269 positive Verification rows; Only A Right narrows to 87):</text>
       <text x="18" y="52" class="mono">_es_split_42 = _es_holdout(_es_y, _es_groups, 42)</text>
       <text x="18" y="72" class="mono">_match = (</text>
       <text x="34" y="92" class="mono">(pl.col('region') == pl.lit('west')).fill_null(False)</text>

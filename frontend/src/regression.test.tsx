@@ -79,7 +79,7 @@ const regressionReport: Overview = {
   privacy: { redacted: false, sample_cap: 200 },
 };
 
-describe("E10 regression and weighted views", () => {
+describe("regression and weighted views", () => {
   it("renders parity and residual Q-Q without confusion matrix in regression overview", () => {
     render(<OverviewView report={regressionReport} activeModel="linreg" />);
     expect(screen.getByText(/Parity & residual diagnostics/)).toBeTruthy();

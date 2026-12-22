@@ -1,4 +1,4 @@
-"""E2 acceptance tests for alignment, input validation, and setup metadata."""
+"""Acceptance tests for alignment, input validation, and setup metadata."""
 
 import json
 import re

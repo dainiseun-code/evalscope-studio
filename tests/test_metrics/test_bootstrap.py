@@ -1,4 +1,4 @@
-"""Independent finite-draw and weighted-resampling oracles for E4."""
+"""Independent finite-draw and weighted-resampling oracles."""
 
 from decimal import Decimal
 from math import ceil

@@ -1,4 +1,4 @@
-"""Version pinning, bounded caches, and deterministic concurrency for E6."""
+"""Version pinning, bounded caches, and deterministic concurrency."""
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Barrier, Event

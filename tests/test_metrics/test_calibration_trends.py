@@ -1,4 +1,4 @@
-"""Calibration identities and UTC period aggregation for E3."""
+"""Calibration identities and UTC period aggregation checks."""
 
 from datetime import UTC, datetime, timedelta
 

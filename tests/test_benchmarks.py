@@ -1,4 +1,4 @@
-"""Scale and full-report benchmarks for E9 release qualification."""
+"""Scale and full-report benchmarks for release qualification."""
 
 from __future__ import annotations
 
