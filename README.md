@@ -10,9 +10,9 @@ Local ML error analysis and model comparison studio. Inspect held-out prediction
 ## Quick start (zero-Node wheel/CLI)
 
 ```sh
-uvx --from https://github.com/dainiseun/evalscope-studio/releases/download/v2.0.0/evalscope_studio-2.0.0-py3-none-any.whl evalscope-studio demo
+uvx --from https://github.com/dainiseun-code/evalscope-studio/releases/download/v2.0.0/evalscope_studio-2.0.0-py3-none-any.whl evalscope-studio demo
 # or:
-pip install https://github.com/dainiseun/evalscope-studio/releases/download/v2.0.0/evalscope_studio-2.0.0-py3-none-any.whl
+pip install https://github.com/dainiseun-code/evalscope-studio/releases/download/v2.0.0/evalscope_studio-2.0.0-py3-none-any.whl
 evalscope-studio demo
 ```
 
@@ -68,7 +68,7 @@ report.to_json("evaluation.json")
 
 ## Companion workflow with `splitlint`
 
-Use [`splitlint`](https://github.com/dainiseun/splitlint) to audit dataset splits before training, then pass the saved audit JSON into `evalscope-studio` when evaluating held-out predictions later:
+Use [`splitlint`](https://github.com/dainiseun-code/splitlint) to audit dataset splits before training, then pass the saved audit JSON into `evalscope-studio` when evaluating held-out predictions later:
 
 ```sh
 splitlint audit data.parquet --split-col split --json audit.json

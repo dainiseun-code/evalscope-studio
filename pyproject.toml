@@ -48,10 +48,10 @@ dependencies = [
 pandas = ["pandas>=2.2", "pyarrow>=16"]
 
 [project.urls]
-Homepage = "https://github.com/dainiseun/evalscope-studio"
-Repository = "https://github.com/dainiseun/evalscope-studio"
-Issues = "https://github.com/dainiseun/evalscope-studio/issues"
-Documentation = "https://github.com/dainiseun/evalscope-studio/blob/main/METHODOLOGY.md"
+Homepage = "https://github.com/dainiseun-code/evalscope-studio"
+Repository = "https://github.com/dainiseun-code/evalscope-studio"
+Issues = "https://github.com/dainiseun-code/evalscope-studio/issues"
+Documentation = "https://github.com/dainiseun-code/evalscope-studio/blob/main/METHODOLOGY.md"
 
 [project.scripts]
 evalscope = "evalscope.cli:app"
