@@ -32,7 +32,7 @@ jobs:
         run: |
           uv python install 3.12
           uv sync --group dev --extra pandas
-          uv run playwright install chromium
+          uv run playwright install --with-deps chromium
 
       - name: Lint, typecheck, and test Python
         run: |

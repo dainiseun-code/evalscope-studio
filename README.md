@@ -3,16 +3,20 @@
 Local ML error analysis and model comparison studio. Inspect held-out predictions, compare operating points, and trace verified weak slices back to exact records—both in a loopback Live Studio and in a self-contained single-file HTML snapshot.
 
 > [!IMPORTANT]
-> Install **`evalscope-studio`**, **not** the unrelated `evalscope` LLM benchmarking package on PyPI. Both install the `evalscope` Python module and `evalscope` / `evalscope-studio` CLI commands.
+> Install **`evalscope-studio`** from this repository's GitHub Releases (not PyPI). An unrelated `evalscope` LLM benchmarking package on PyPI also installs the `evalscope` Python module and `evalscope` / `evalscope-studio` CLI commands.
 
 ![EvalScope credit-showdown workflow](docs/demo.svg)
 
 ## Quick start (zero-Node wheel/CLI)
 
 ```sh
-uvx evalscope-studio demo
-# or: pip install evalscope-studio && evalscope-studio demo
+uvx --from https://github.com/dainiseun/evalscope-studio/releases/download/v2.0.0/evalscope_studio-2.0.0-py3-none-any.whl evalscope-studio demo
+# or:
+pip install https://github.com/dainiseun/evalscope-studio/releases/download/v2.0.0/evalscope_studio-2.0.0-py3-none-any.whl
+evalscope-studio demo
 ```
+
+To install from a source checkout instead of a GitHub Release wheel, build the frontend first (see [Development from source](#development-from-source)); `src/evalscope/static/` is not committed to Git.
 
 **Credit showdown** (`credit-showdown`, 20,000 credit decisions across 4,000 customers) shows `gbdt_v1` winning global ROC-AUC (`0.8753` vs `baseline_lr` `0.7982`) while masking miscalibration (`ECE 0.0703` vs `0.0026`), late-period decay, and a verified blind spot for `region = 'west' AND tenure_months <= 2.5` (FNR lift `+0.4364`, BH `q = 0.0031`). Open **Model comparison**, click **Only A right** (`1,404` regressions), drill into the verified weak slice, and copy the exact Polars/pandas filter.
 
